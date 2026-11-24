@@ -85,6 +85,12 @@ def inspect(repo, policy):
             record["missing"] = True
             findings.append({"kind": "missing_worktree", "path": path})
         trees.append(record)
+    registered = {canonical(tree["path"]) for tree in trees}
+    for path, record in by_path.items():
+        if path not in registered:
+            findings.append({"kind": "preserved_worktree_missing_registration", "path": path,
+                             "directoryExists": Path(path).is_dir(), "expectedHead": record["head"],
+                             "action": "Check whether preserved files were moved or intentionally retired before updating the policy."})
     state = {"gitCommonDir": str(common), "branches": branches, "worktrees": trees}
     fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return {"schemaVersion": 1, "clean": not findings, "findings": findings,

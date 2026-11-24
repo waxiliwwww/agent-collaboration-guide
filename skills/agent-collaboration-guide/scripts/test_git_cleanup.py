@@ -87,6 +87,22 @@ class CleanupTests(unittest.TestCase):
         self.assertIn("preserved_worktree_advanced", {row["kind"] for row in result["findings"]})
         self.assertEqual((path / "draft.txt").read_text(), "unfinished material\n")
 
+    def test_missing_or_unregistered_preserved_directory_is_not_a_clean_result(self):
+        for exists in (False, True):
+            with self.subTest(directory_exists=exists):
+                path = self.root / ("unregistered" if exists else "missing")
+                if exists:
+                    path.mkdir()
+                    (path / "draft.txt").write_text("keep original draft")
+                self.policy["preservedWorktrees"] = {str(path): {"head": self.git("rev-parse", "main"),
+                                                                "reason": "Retain the original draft"}}
+                result = checker.inspect(self.repo, self.policy)
+                self.assertFalse(result["clean"])
+                finding = next(item for item in result["findings"] if item["kind"] == "preserved_worktree_missing_registration")
+                self.assertEqual(finding["directoryExists"], exists)
+                if exists:
+                    self.assertEqual((path / "draft.txt").read_text(), "keep original draft")
+
     def test_advisory_does_not_turn_review_into_pass(self):
         self.git("branch", "forgotten")
         report = self.root / "report.json"
