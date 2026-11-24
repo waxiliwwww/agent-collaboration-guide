@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspect local Git cleanup against an explicit policy. Never delete or switch anything."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -10,7 +11,8 @@ import sys
 
 
 def git(repo, *args):
-    result = subprocess.run(["git", *args], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run(["git", *args], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
     if result.returncode:
         raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip())
     return result.stdout
@@ -79,8 +81,19 @@ def inspect(repo, policy):
                 record["disposition"] = "preserved"
                 record["reason"] = preservation["reason"]
         if Path(path).is_dir():
-            status = git(Path(path), "status", "--porcelain=v1", "-z", "--untracked-files=normal")
-            record["hasUncommittedFiles"] = bool(status)
+            try:
+                actual_root = git(Path(path), "rev-parse", "--show-toplevel").decode().strip()
+                actual_common = git(Path(path), "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()
+                if canonical(actual_root) != canonical(path) or canonical(actual_common) != canonical(common):
+                    record["disposition"] = "identity_mismatch"
+                    findings.append({"kind": "worktree_identity_mismatch", "path": path,
+                                     "actualRoot": actual_root, "actualGitCommonDir": actual_common})
+                else:
+                    status = git(Path(path), "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+                    record["hasUncommittedFiles"] = bool(status)
+            except RuntimeError as error:
+                record["disposition"] = "unreadable"
+                findings.append({"kind": "unreadable_worktree", "path": path, "error": str(error)})
         else:
             record["missing"] = True
             findings.append({"kind": "missing_worktree", "path": path})
@@ -93,7 +106,7 @@ def inspect(repo, policy):
                              "action": "Check whether preserved files were moved or intentionally retired before updating the policy."})
     state = {"gitCommonDir": str(common), "branches": branches, "worktrees": trees}
     fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    return {"schemaVersion": 1, "clean": not findings, "findings": findings,
+    return {"schemaVersion": 1, "checkedAt": datetime.now(timezone.utc).isoformat(), "clean": not findings, "findings": findings,
             "stateFingerprint": fingerprint, **state,
             "limits": "Checks declared local resources only; it does not verify business completion or authorize deletion."}
 
