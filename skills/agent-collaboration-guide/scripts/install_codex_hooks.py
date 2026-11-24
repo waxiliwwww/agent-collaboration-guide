@@ -26,8 +26,12 @@ def install(codex_home, skill, policy, python, dry_run=False):
         groups = hooks.setdefault(event, [])
         same = [handler for group in groups for handler in group.get('hooks', []) if handler.get('command') == command]
         if same:
+            if event == 'Stop':
+                for handler in same: handler.pop('additionalContextLimit', None)
             continue
-        group = {'hooks': [{'type': 'command', 'command': command, 'timeout': 20, 'additionalContextLimit': 0}]}
+        handler = {'type': 'command', 'command': command, 'timeout': 20}
+        if event != 'Stop': handler['additionalContextLimit'] = 0
+        group = {'hooks': [handler]}
         if matcher: group['matcher'] = matcher
         groups.append(group)
     if dry_run:

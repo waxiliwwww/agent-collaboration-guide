@@ -24,6 +24,7 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(result['description'],'keep description')
             self.assertEqual(result['hooks']['Stop'][0],original['hooks']['Stop'][0])
             self.assertEqual(sum(len(g['hooks']) for groups in result['hooks'].values() for g in groups),6)
+            self.assertNotIn('additionalContextLimit', result['hooks']['Stop'][1]['hooks'][0])
             self.assertEqual(config.read_bytes(),b'notify = ["keep-existing-notify"]\n')
             self.assertEqual(json.loads(Path(first['backup']).read_text()),original)
 
