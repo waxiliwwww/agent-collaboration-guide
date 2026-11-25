@@ -20,8 +20,9 @@ def native(value, policy):
     if value.startswith('file:'):
         parsed = urlparse(value)
         value = ('//' + parsed.netloc if parsed.netloc else '') + parsed.path
-        if re.match(r'^/[A-Za-z]:/', value):
-            value = value[1:]
+    # Local links may spell a Windows drive as /D:/..., without a file: URI.
+    if re.match(r'^/[A-Za-z]:/', value):
+        value = value[1:]
     if os.name == 'nt' and value.startswith('/') and not value.startswith('//'):
         drive = re.match(r'^/mnt/([a-z])/(.*)', value)
         value = drive[1] + ':/' + drive[2] if drive else '//wsl.localhost/' + policy['wslDistribution'] + value

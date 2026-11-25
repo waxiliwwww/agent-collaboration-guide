@@ -77,6 +77,29 @@ class HookTests(unittest.TestCase):
                              tool_input={'command': '*** Add File: ' + str(external / 'result.txt')})
         self.assertEqual(response['hookSpecificOutput']['permissionDecision'], 'deny')
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows drive paths require a Windows host')
+    def test_existing_windows_image_spellings_do_not_trigger_false_missing(self):
+        image = self.cwd / '原图 with spaces.png'; image.write_bytes(b'preserve original image')
+        spellings = [image.as_posix(), '/' + image.as_posix(), image.as_uri(),
+                     ('/' + image.as_posix()).replace(' ', '%20')]
+        for spelling in spellings:
+            with self.subTest(spelling=spelling):
+                self.assertEqual(hooks.native(spelling, self.policy), image.resolve())
+                self.assertEqual(self.call('Stop', last_assistant_message='![image](<' + spelling + '>)'), {})
+        artifact = self.cwd / 'outputs/report.html'
+        artifact.write_text('<img src="/' + image.as_posix() + '">', encoding='utf8')
+        self.assertEqual(hooks.check_artifact(artifact, self.policy), ([], []))
+        self.assertEqual(image.read_bytes(), b'preserve original image')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows drive paths require a Windows host')
+    def test_missing_slash_prefixed_drive_image_is_still_reported_at_real_path(self):
+        missing = self.cwd / 'really missing.png'
+        response = self.call('Stop', last_assistant_message='![image](</' + missing.as_posix() + '>)')
+        self.assertEqual(response['decision'], 'block')
+        self.assertIn(str(missing), response['reason'])
+        self.assertNotIn('wsl.localhost', response['reason'])
+        self.assertFalse(missing.exists())
+
     def test_start_loads_real_preferences_and_task_updates(self):
         (self.cwd / 'work').mkdir(); task = self.cwd / 'work/task.md'; task.write_text('当前任务：保存交付文件', encoding='utf8')
         response = self.call('SessionStart')
