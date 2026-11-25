@@ -40,6 +40,43 @@ class HookTests(unittest.TestCase):
         (repo / 'file.txt').write_text('original\n'); self.git(repo, 'add', 'file.txt'); self.git(repo, 'commit', '-m', 'baseline')
         return repo
 
+    def test_early_external_bind_preserves_default_cwd(self):
+        external = self.root / 'external'; external.mkdir()
+        subprocess.run([sys.executable, str(SCRIPT), '--policy', str(self.policy_path),
+                        'bind', '--session', 'session-one', '--root', str(external)],
+                       check=True, stdout=subprocess.PIPE)
+        state_file = next(Path(self.policy['stateDir']).glob('*.json'))
+        self.state = json.loads(state_file.read_text(encoding='utf8'))
+        self.call('UserPromptSubmit')
+        for folder in [self.cwd, external]:
+            response = self.call('PreToolUse', tool_name='apply_patch',
+                                 tool_input={'command': '*** Add File: ' + str(folder / 'result.txt')})
+            self.assertEqual(response, {})
+        outside = self.root / 'unregistered.txt'
+        response = self.call('PreToolUse', tool_name='apply_patch',
+                             tool_input={'command': '*** Add File: ' + str(outside)})
+        self.assertEqual(response['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def test_early_bind_does_not_replace_existing_repo_identity(self):
+        repo = self.repository('early-repo'); self.cwd = repo
+        original = hooks.identity(repo, self.policy)
+        self.state = {'bindings': [{'path': str(repo), 'identity': original, 'owned': True}]}
+        self.git(repo, 'switch', '-c', 'changed-before-first-event')
+        self.call('UserPromptSubmit')
+        response = self.call('PreToolUse', tool_name='apply_patch',
+                             tool_input={'command': '*** Update File: ' + str(repo / 'file.txt')})
+        self.assertEqual(response['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertEqual(len(self.state['bindings']), 1)
+        self.assertTrue(self.state['bindings'][0]['owned'])
+
+    def test_later_cwd_change_is_not_implicitly_registered(self):
+        self.call('SessionStart')
+        external = self.root / 'later'; external.mkdir(); self.cwd = external
+        self.call('UserPromptSubmit')
+        response = self.call('PreToolUse', tool_name='apply_patch',
+                             tool_input={'command': '*** Add File: ' + str(external / 'result.txt')})
+        self.assertEqual(response['hookSpecificOutput']['permissionDecision'], 'deny')
+
     def test_start_loads_real_preferences_and_task_updates(self):
         (self.cwd / 'work').mkdir(); task = self.cwd / 'work/task.md'; task.write_text('当前任务：保存交付文件', encoding='utf8')
         response = self.call('SessionStart')

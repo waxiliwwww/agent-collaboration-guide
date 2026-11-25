@@ -178,9 +178,11 @@ def bind_message(session, policy_path):
 def dispatch(event, policy, state, policy_path):
     name = event['hook_event_name']; session = event['session_id']
     cwd = native(event['cwd'], policy)
+    if 'session' not in state or 'bindings' not in state:
+        bindings = state.setdefault('bindings', [])
+        if not any(Path(binding['path']) == cwd for binding in bindings):
+            bindings.append({'path': str(cwd), 'identity': identity(cwd, policy), 'owned': False})
     state.setdefault('session', session)
-    if 'bindings' not in state:
-        state['bindings'] = [{'path': str(cwd), 'identity': identity(cwd, policy), 'owned': False}]
     if 'artifactStats' not in state:
         state['artifactStats'] = output_files(cwd)
     state.setdefault('continuedTurns', [])
