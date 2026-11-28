@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Local Codex lifecycle checks. No network, model calls, deletion, or Git writes."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import unquote, urlparse
+
+
+def native(value, policy):
+    """Resolve host/WSL paths before any read, lock or directory creation."""
+    value = unquote(str(value)).replace('\\', '/')
+    if value.startswith('file:'):
+        parsed = urlparse(value)
+        value = ('//' + parsed.netloc if parsed.netloc else '') + parsed.path
+    if re.match(r'^/[A-Za-z]:/', value):
+        value = value[1:]
+    if re.match(r'^[A-Za-z]:', value) and not re.match(r'^[A-Za-z]:/', value):
+        raise ValueError('盘符路径必须为绝对路径，不能使用盘符相对路径：' + value)
+    if os.name == 'nt':
+        if value.startswith('/') and not value.startswith('//'):
+            drive = re.match(r'^/mnt/([a-z])(?:/(.*))?$', value, re.I)
+            if drive:
+                value = drive[1] + ':/' + (drive[2] or '')
+            else:
+                distro = policy.get('wslDistribution')
+                if not distro:
+                    raise ValueError('转换 Linux 路径需要指定 wslDistribution：' + value)
+                value = '//wsl.localhost/' + distro + value
+    elif re.match(r'^[A-Za-z]:/', value):
+        try:
+            result = subprocess.run(['wslpath', '-u', value], capture_output=True,
+                                    text=True, check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError('当前环境无法转换 Windows 路径；未创建目录：' + value) from error
+        converted = result.stdout.strip()
+        if not converted.startswith('/') or converted.startswith('//'):
+            raise ValueError('Windows 路径未转换为本机绝对路径：' + value)
+        value = converted
+    elif value.startswith('//'):
+        match = re.match(r'^//wsl(?:\.localhost|\$)/([^/]+)(/.*)?$', value, re.I)
+        distro = os.environ.get('WSL_DISTRO_NAME')
+        if not match or not distro or match[1].casefold() != distro.casefold():
+            raise ValueError('当前环境无法映射此 UNC 路径；未创建目录：' + value)
+        value = match[2] or '/'
+    return Path(value).resolve()
+
+
+def normalize_state_paths(state, policy):
+    # State may have been saved by the other Python host. Compare and persist
+    # the same physical paths, without silently creating duplicate bindings.
+    for binding in state.get('bindings', []):
+        binding['path'] = str(native(binding['path'], policy))
+        if binding.get('taskRecord'):
+            binding['taskRecord'] = str(native(binding['taskRecord'], policy))
+        if binding.get('identity'):
+            for key in ('root', 'common'):
+                binding['identity'][key] = str(native(binding['identity'][key], policy))
+
+
+def within(path, root):
+    return path == root or root in path.parents
+
+
+def run_git(path, *args):
+    value = str(path).replace('\\', '/')
+    match = re.match(r'^//wsl(?:\.localhost|\$)/([^/]+)(/.*)$', value, re.I)
+    command = ['wsl.exe', '-d', match[1], '--cd', match[2], '--', 'git', *args] if os.name == 'nt' and match else ['git', '-C', str(path), *args]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            timeout=5, env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'})
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode('utf8', errors='replace').strip())
+    return result.stdout.decode('utf8').strip()
+
+
+def identity(path, policy):
+    try:
+        parts = run_git(path, 'rev-parse', '--show-toplevel', '--path-format=absolute', '--git-common-dir', '--abbrev-ref', 'HEAD').splitlines()
+        if len(parts) != 3: raise RuntimeError('Cannot determine repository identity')
+        root = native(parts[0], policy); common = native(parts[1], policy); branch = parts[2]
+        return {'root': str(root), 'common': str(common), 'branch': branch}
+    except RuntimeError:
+        return None
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.' + str(os.getpid()) + '.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf8')
+    os.replace(temporary, path)
+
+
+@contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as handle:
+        if handle.tell() == 0:
+            handle.write(b'0'); handle.flush()
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                handle.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('同一会话的另一项检查仍在运行，本次检查未完成。')
+                time.sleep(.05)
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == 'nt':
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def output_files(cwd):
+    directory = cwd / 'outputs'
+    if not directory.is_dir():
+        return {}
+    return {str(p.resolve()): [p.stat().st_mtime_ns, p.stat().st_size]
+            for p in directory.iterdir() if p.is_file()}
+
+
+def markdown_targets(text):
+    return [angle or plain for angle, plain in re.findall(r'\]\((?:<([^>\n]+)>|([^\s)]+))\)', text or '')]
+
+
+def patch_paths(event, policy):
+    info = event.get('tool_input') or {}
+    if not isinstance(info, dict):
+        return []
+    command = info.get('command', info.get('patch', info.get('input', '')))
+    names = re.findall(r'^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$', command, re.M) if isinstance(command, str) else []
+    names += [info[k] for k in ('file_path', 'path') if isinstance(info.get(k), str)]
+    cwd = native(event.get('tool_cwd') or event['cwd'], policy)
+    return [native(name if Path(name).is_absolute() or re.match(r'^(?:[A-Za-z]:|/)', name) else cwd / name, policy) for name in names]
+
+
+class HTMLLinks(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.references = []; self.ids = set()
+    def handle_starttag(self, tag, attrs):
+        data = dict(attrs)
+        if 'id' in data:
+            self.ids.add(data['id'])
+        for field in ('src', 'href'):
+            if field in data:
+                self.references.append((data[field], tag != 'a'))
+
+
+def check_artifact(path, policy):
+    if not path.exists():
+        return [f'本机链接指向的位置不存在：{path}'], []
+    if path.is_dir():
+        return [], []
+    if path.suffix.lower() not in ('.html', '.htm', '.md'):
+        return [], []
+    text = path.read_text(encoding='utf-8-sig')
+    errors, warnings = [], []
+    parsed = HTMLLinks()
+    if path.suffix.lower() != '.md':
+        parsed.feed(text)
+        links = parsed.references
+    else:
+        links = [(ref, False) for ref in markdown_targets(text)]
+    for link, resource in links:
+        if link.startswith('#'):
+            if path.suffix.lower() != '.md' and link[1:] and unquote(link[1:]) not in parsed.ids:
+                errors.append(f'{path.name} 内部目录目标不存在：{link}')
+            continue
+        if re.match(r'^(?:https?:|data:|mailto:|javascript:|app:|plugin:|codex:)', link, re.I):
+            if resource and link.startswith(('https:', 'http:')):
+                warnings.append(f'{path.name} 依赖外部资源，尚未证明离线可用：{link}')
+            continue
+        target = re.sub(r':\d+$', '', unquote(link.split('#', 1)[0].split('?', 1)[0]))
+        resolved = native(target, policy) if re.match(r'^(?:[A-Za-z]:|/|file:)', target) else (path.parent / target).resolve()
+        if not resolved.exists():
+            errors.append(f'{path.name} 引用的本机文件不存在：{link}')
+    return errors, warnings
+
+
+def local_links(message, policy):
+    result = []
+    for target in markdown_targets(message):
+        target = re.sub(r':\d+$', '', unquote(target.split('#', 1)[0].split('?', 1)[0]))
+        if re.match(r'^(?:[A-Za-z]:[/\\]|/|file:)', target):
+            result.append(native(target, policy))
+    return list(dict.fromkeys(result))
+
+
+def context(event, text):
+    return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
+
+
+def bind_message(session, policy_path):
+    args = [sys.executable, str(Path(__file__).resolve()), '--policy', str(policy_path), 'bind', '--session', session, '--root', '<本次实际修改的目录>']
+    return ' '.join('"' + arg + '"' if ' ' in arg else arg for arg in args)
+
+
+def dispatch(event, policy, state, policy_path):
+    name = event['hook_event_name']; session = event['session_id']
+    cwd = native(event['cwd'], policy)
+    if 'session' not in state or 'bindings' not in state:
+        bindings = state.setdefault('bindings', [])
+        if not any(Path(binding['path']) == cwd for binding in bindings):
+            bindings.append({'path': str(cwd), 'identity': identity(cwd, policy), 'owned': False})
+    state.setdefault('session', session)
+    if 'artifactStats' not in state:
+        state['artifactStats'] = output_files(cwd)
+    state.setdefault('continuedTurns', [])
+    state['lastEvent'] = name
+    state.setdefault('counts', {})[name] = state.get('counts', {}).get(name, 0) + 1
+    state['checkedAt'] = datetime.now(timezone.utc).isoformat()
+    if name in ('SessionStart', 'UserPromptSubmit'):
+        texts = [native(p, policy).read_text(encoding='utf-8-sig') for p in policy['contextFiles']]
+        records = []
+        for path in [cwd / 'work/task.md', *(native(b['taskRecord'], policy) for b in state['bindings'] if b.get('taskRecord'))]:
+            if path.is_file():
+                record = path.read_text(encoding='utf-8-sig')
+                label = '末尾节选，不能当作完整需求' if len(record) > 6000 else '全文'
+                records.append(f'任务记录参考（最新用户决定优先；{label}；原位置：{path}）：\n' + record[-6000:])
+        fingerprint = hashlib.sha256('\n'.join(texts + records).encode()).hexdigest()
+        if name == 'UserPromptSubmit' and state.get('contextHash') == fingerprint:
+            return {}
+        state['contextHash'] = fingerprint
+        text = '以下为本机已确认的协作选择，不扩大本次授权。\n' + '\n'.join(texts + records)
+        text += '\n写到当前目录之外前，先核对实际任务位置并登记。登记只记录已获授权的目录，不代表新授权：\n' + bind_message(session, policy_path)
+        return context(name, text)
+    if name == 'PreToolUse':
+        paths = patch_paths(event, policy)
+        errors = []; identities = {}
+        for path in paths:
+            bindings = [b for b in state['bindings'] if within(path, Path(b['path']))]
+            if not bindings:
+                errors.append(f'尚未登记为本次任务目录：{path}。先核对用户要求，再登记实际目录：{bind_message(session, policy_path)}')
+                continue
+            binding = max(bindings, key=lambda b: len(b['path']))
+            folder = path.parent if not path.is_dir() else path
+            if folder not in identities: identities[folder] = identity(folder, policy)
+            actual = identities[folder]
+            # New nested directories may not exist yet; check the registered directory instead.
+            if actual is None:
+                actual = identity(Path(binding['path']), policy)
+            if actual != binding['identity']:
+                errors.append(f'登记后仓库或分支发生变化：{path}。原为 {binding["identity"]}，现在为 {actual}。先核对现场，不要直接写入。')
+        if errors:
+            return {'hookSpecificOutput': {'hookEventName': name, 'permissionDecision': 'deny', 'permissionDecisionReason': '\n'.join(errors)}}
+        info = event.get('tool_input') or {}
+        explicit = event.get('tool_cwd') or (info.get('cwd') or info.get('workdir') if isinstance(info, dict) else None)
+        if explicit and event.get('tool_name') == 'Bash':
+            path = native(explicit, policy)
+            for binding in state['bindings']:
+                if within(path, Path(binding['path'])) and identity(path, policy) != binding['identity']:
+                    return context(name, '命令所在目录的仓库或分支已变化，请先核对；本提醒不判断任意脚本的内部写入。')
+        return {}
+    if name == 'PostToolUse':
+        current = output_files(cwd)
+        paths = [Path(p) for p, stamp in current.items() if state['artifactStats'].get(p) != stamp]
+        paths += [p for p in patch_paths(event, policy) if 'outputs' in p.parts and p.exists()]
+        state['artifactStats'] = current
+        errors, warnings = [], []
+        for path in dict.fromkeys(paths):
+            bad, notes = check_artifact(path, policy); errors += bad; warnings += notes
+        if errors or warnings:
+            return context(name, '文件已生成，但检查发现：\n' + '\n'.join(errors + warnings) + '\n先修正或如实说明限制，不能只凭生成成功宣布可用。')
+        return {}
+    if name == 'Stop':
+        errors, warnings = [], []
+        for path in local_links(event.get('last_assistant_message'), policy):
+            bad, notes = check_artifact(path, policy); errors += bad; warnings += notes
+        checks = []
+        for check in policy.get('resourceChecks', []):
+            repo = native(check['repository'], policy)
+            relevant = [b for b in state['bindings'] if b['identity'] and Path(b['identity']['common']) == native(check['gitCommonDir'], policy)]
+            if not relevant:
+                continue
+            try:
+                result = subprocess.run(check['command'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        timeout=check.get('timeoutSeconds', 10))
+                info = (result.stdout + result.stderr).decode('utf8', errors='replace').strip()
+                checks.append({'repository': str(repo), 'exitCode': result.returncode, 'output': info})
+                if result.returncode:
+                    warnings.append('资源检查未通过，须说明具体遗留项；不能自行删除其他任务资源：\n' + info)
+                    # Only resources explicitly marked owned by this task can trigger a continuation.
+                    owned = [b for b in relevant if b.get('owned')]
+                    findings = []
+                    for line in info.splitlines():
+                        try:
+                            item = json.loads(line.split('] ', 1)[-1])
+                            if isinstance(item, dict): findings.append(item)
+                        except ValueError:
+                            continue
+                    def belongs(item, binding):
+                        return (item.get('branch') == binding['identity']['branch'] or
+                                bool(item.get('path')) and native(item['path'], policy) == Path(binding['path']))
+                    if owned and result.returncode == 1 and any(belongs(item, b) for item in findings for b in owned):
+                        errors.append('本任务登记的临时资源尚未处理，先核对合入与保留理由；未授权时不能强删。')
+            except (OSError, subprocess.TimeoutExpired) as error:
+                warnings.append('资源检查未运行完，不能说已通过：' + str(error))
+        state['lastStop'] = {'turn': event.get('turn_id'), 'errors': errors, 'warnings': warnings, 'resourceChecks': checks}
+        turn = event.get('turn_id')
+        if errors and turn and not event.get('stop_hook_active') and turn not in state['continuedTurns']:
+            state['continuedTurns'] = (state['continuedTurns'] + [turn])[-32:]
+            return {'decision': 'block', 'reason': '自动检查发现以下具体遗漏，请在现有授权内补做或如实说明阻碍；不要追加费用或扩大范围。\n' + '\n'.join(errors)}
+        if errors or warnings:
+            return {'systemMessage': '收尾检查仍有未确认事项（不再自动续跑）：\n' + '\n'.join(errors + warnings)}
+        return {}
+    return {}
+
+
+def main():
+    sys.stdin.reconfigure(encoding='utf8')
+    sys.stdout.reconfigure(encoding='utf8')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--policy', required=True, type=Path)
+    sub = parser.add_subparsers(dest='action')
+    bind = sub.add_parser('bind')
+    bind.add_argument('--session', required=True)
+    bind.add_argument('--root', required=True)
+    bind.add_argument('--task-record')
+    bind.add_argument('--owned', action='store_true', help='Only for a temporary resource created by this task')
+    args = parser.parse_args()
+    event = None
+    try:
+        args.policy = native(args.policy, {})
+        policy = json.loads(args.policy.read_text(encoding='utf-8-sig'))
+        event = {'session_id': args.session} if args.action == 'bind' else json.load(sys.stdin)
+        key = hashlib.sha256(event['session_id'].encode()).hexdigest()
+        state_path = native(policy['stateDir'], policy) / (key + '.json')
+        with locked(state_path.with_suffix('.lock')):
+            state = json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {}
+            normalize_state_paths(state, policy)
+            if args.action == 'bind':
+                path = native(args.root, policy)
+                if not path.is_dir():
+                    raise ValueError('登记目录不存在：' + str(path))
+                binding = {'path': str(path), 'identity': identity(path, policy), 'owned': args.owned}
+                if args.task_record:
+                    record = native(args.task_record, policy)
+                    if not record.is_file():
+                        raise ValueError('任务记录不存在：' + str(record))
+                    binding['taskRecord'] = str(record)
+                state.setdefault('bindings', [])[:] = [b for b in state.get('bindings', []) if b['path'] != str(path)] + [binding]
+                response = {'registered': binding, 'scope': '登记不扩大用户授权，也不证明目录中的改动属于本任务。'}
+            else:
+                response = dispatch(event, policy, state, args.policy)
+            save(state_path, state)
+        print(json.dumps(response, ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, KeyError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
+        # Missing checks must be visible. Do not silently change permissions or loop on errors.
+        message = '协作自动检查未完成：' + str(error)
+        response = {'systemMessage': message}
+        if event and event.get('hook_event_name') in ('SessionStart', 'UserPromptSubmit', 'PostToolUse'):
+            response.update(context(event['hook_event_name'], message))
+        print(json.dumps(response, ensure_ascii=False))
+        return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

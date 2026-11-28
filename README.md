@@ -46,6 +46,8 @@ python3 skills/agent-collaboration-guide/scripts/update_install.py \
 
 首次安装加 `--init-local` 创建私有配置入口；`--dry-run` 可先预览。更新器只复制公共文件，保留 `local/`。
 
+如需接入 Codex 实际事件，可按[钩子说明](skills/agent-collaboration-guide/references/codex-hooks.md)显式安装。运行器和安装器统一转换 Windows／WSL 路径；无法转换时报告错误，不在当前项目里创建误命名目录。安装技能本身不会自动注册钩子。
+
 ---
 
 <details>
@@ -80,6 +82,6 @@ flowchart TD
 
 ---
 
-当前版本 **0.8.21**，以 SKILL.md 元数据为准。
+当前版本 **0.8.22**，以 SKILL.md 元数据为准。
 
 [修订记录](CHANGELOG.md) · [设计与来源](docs/design-and-sources.md) · [使用示例](docs/examples.md) · [MIT 许可](LICENSE)

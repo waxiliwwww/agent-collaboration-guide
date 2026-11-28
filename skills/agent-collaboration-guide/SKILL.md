@@ -3,7 +3,7 @@ name: agent-collaboration-guide
 description: 守住人机协作的基本质量底线：记住已确认决定，主动查漏，追踪到结果可取回，交付前说清完成情况。适用于任何需要多步推进或跨轮接续的工作；简单明确的小事直接完成，不例行追问。首次遇到时立即加载完整正文。
 license: MIT
 metadata:
-  version: "0.8.21"
+  version: "0.8.22"
 ---
 
 # 协作规约
@@ -30,6 +30,7 @@ metadata:
 | 制作 PPT 或演讲汇报 | [演示](references/presentations.md) |
 | 决定要跨轮沿用，或反馈反复出现 | [决定与反馈](references/decisions-and-review.md) |
 | 找专用技能或工具 | [推荐扩展](references/recommended-skills.md) |
+| 用户要求安装 Codex 的实际事件钩子 | [Codex 对话钩子](references/codex-hooks.md) |
 | 更新配置或整理本机偏好 | [本地配置与维护](references/local-profile.md) |
 
 下面的通用规则对所有任务都适用；匹配到场景时，再读对应扩展补充具体方法，不用场景方法替代通用规则。
