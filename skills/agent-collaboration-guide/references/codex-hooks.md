@@ -27,7 +27,7 @@ Stop 同一轮最多请求补做一次；`stop_hook_active` 已为真时不再�
     {
       "repository": "/path/to/repository",
       "gitCommonDir": "/path/to/repository/.git",
-      "command": ["python3", "/path/to/project-resource-check.py", "--repo", "/path/to/repository", "--policy", "/private/path/project-resources.json"],
+      "command": ["python3", "/installed-skill/scripts/check_git_cleanup.py", "--repo", "/path/to/repository", "--policy", "/private/path/project-resources.json"],
       "timeoutSeconds": 10
     }
   ]
