@@ -109,7 +109,244 @@ class HookTests(unittest.TestCase):
         self.assertIn('白话', text); self.assertIn('保存交付文件', text)
         self.assertEqual(self.call('UserPromptSubmit'), {})
         task.write_text('当前任务：检查下载', encoding='utf8')
-        self.assertIn('检查下载', self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext'])
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('检查下载', text)
+        self.assertNotIn('白话', text)
+        self.assertNotIn('--session', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_preference_update_sends_only_that_source(self):
+        (self.cwd / 'work').mkdir()
+        (self.cwd / 'work/task.md').write_text('UNCHANGED_TASK', encoding='utf8')
+        other = self.root / 'other-preferences.md'
+        other.write_text('UNCHANGED_PREFERENCE', encoding='utf8')
+        self.policy['contextFiles'].append(str(other))
+        self.call('SessionStart')
+        self.preferences.write_text('UPDATED_PREFERENCE', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('UPDATED_PREFERENCE', text)
+        self.assertIn(str(self.preferences), text)
+        self.assertNotIn('UNCHANGED_PREFERENCE', text)
+        self.assertNotIn('UNCHANGED_TASK', text)
+        self.assertNotIn(str(other), text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_preference_source_move_and_removal_are_visible_even_with_identical_text(self):
+        self.call('SessionStart')
+        moved = self.root / 'moved-preferences.md'
+        self.preferences.rename(moved)
+        self.policy['contextFiles'] = [str(moved)]
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn(str(self.preferences), text)
+        self.assertIn(str(moved), text)
+        self.assertIn('已从 contextFiles 移除', text)
+        self.assertIn('白话', text)
+        self.policy['contextFiles'] = []
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn(str(moved), text)
+        self.assertIn('不再沿用', text)
+        self.assertNotIn('白话', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_empty_or_missing_preference_does_not_retain_old_body_or_hide_task_updates(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('TASK_ONE', encoding='utf8')
+        other = self.root / 'other.md'
+        other.write_text('OTHER_ONE', encoding='utf8')
+        self.policy['contextFiles'].append(str(other))
+        self.call('SessionStart')
+        self.preferences.write_text('', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('该来源现为空', text)
+        self.assertNotIn('白话', text)
+        self.assertNotIn('TASK_ONE', text)
+        self.preferences.unlink()
+        task.write_text('TASK_TWO', encoding='utf8')
+        other.write_text('OTHER_TWO', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('该来源不可读取', text)
+        self.assertIn('TASK_TWO', text)
+        self.assertIn('OTHER_TWO', text)
+        self.assertNotIn('TASK_ONE', text)
+        self.assertIn('不等于取消任务或撤销用户明确授权', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+        self.preferences.write_text('RESTORED_PREFERENCE', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('RESTORED_PREFERENCE', text)
+        self.assertNotIn('TASK_TWO', text)
+
+    def test_invalid_preference_encoding_and_path_do_not_hide_other_sources(self):
+        (self.cwd / 'work').mkdir()
+        (self.cwd / 'work/task.md').write_text('READABLE_TASK', encoding='utf8')
+        self.preferences.write_bytes(b'\xff')
+        self.policy['contextFiles'].append('C:invalid-relative-preference')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('READABLE_TASK', text)
+        self.assertIn('该来源不可读取', text)
+        self.assertIn('C:invalid-relative-preference', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_task_empty_removed_or_replaced_invalidates_previously_injected_record(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('OLD_TASK_DECISION', encoding='utf8')
+        self.call('SessionStart')
+        task.write_text('\ufeff\n  ', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('任务记录现为空', text)
+        self.assertIn('替换此前由钩子带入的任务资料', text)
+        self.assertNotIn('OLD_TASK_DECISION', text)
+        self.assertNotIn('白话', text)
+        task.unlink()
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('当前未取得任务记录', text)
+        self.assertIn('不再提供此前记录中的资料', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+        replacement = self.cwd / 'work/task-state.md'
+        replacement.write_text('NEW_TASK_DECISION', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('NEW_TASK_DECISION', text)
+        self.assertIn('替换此前由钩子带入的任务资料', text)
+        self.assertNotIn('OLD_TASK_DECISION', text)
+
+    def test_task_path_change_with_identical_text_and_ambiguity_are_visible(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('TASK_DECISION', encoding='utf8')
+        self.call('SessionStart')
+        moved = self.cwd / 'work/task-state.md'
+        task.rename(moved)
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn(str(moved), text)
+        self.assertIn('TASK_DECISION', text)
+        task.write_text('OTHER_TASK_DECISION', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('发现多份任务记录', text)
+        self.assertIn('替换此前由钩子带入的任务资料', text)
+        self.assertNotIn('TASK_DECISION', text)
+        self.assertNotIn('白话', text)
+
+    def test_unreadable_task_does_not_hide_preference_changes(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('TASK_DECISION', encoding='utf8')
+        self.state['bindings'] = [{'path': str(self.cwd), 'identity': None, 'taskRecord': str(task)}]
+        self.call('SessionStart')
+        task.write_bytes(b'\xff')
+        self.preferences.write_text('PREFERENCE_UPDATE', encoding='utf8')
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('任务记录不可读取', text)
+        self.assertIn('PREFERENCE_UPDATE', text)
+        self.assertNotIn('TASK_DECISION', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_task_discovery_path_errors_do_not_hide_preference_changes(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('OLD_TASK_DECISION', encoding='utf8')
+        self.call('SessionStart')
+        for method in ('resolve', 'is_file'):
+            with self.subTest(method=method):
+                self.preferences.write_text('UPDATED_' + method, encoding='utf8')
+                original = getattr(Path, method)
+                def with_failure(path, *args, **kwargs):
+                    if path == task:
+                        raise OSError('inaccessible task path')
+                    return original(path, *args, **kwargs)
+                with mock.patch.object(Path, method, with_failure):
+                    text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+                    self.assertIn('UPDATED_' + method, text)
+                    self.assertIn('任务资料位置无法读取', text)
+                    self.assertIn('替换此前由钩子带入的任务资料', text)
+                    self.assertNotIn('OLD_TASK_DECISION', text)
+                    self.assertEqual(self.call('UserPromptSubmit'), {})
+                self.call('UserPromptSubmit')
+
+    def test_registered_task_path_resolution_errors_do_not_hide_preferences(self):
+        external = self.root / 'registered-task'
+        external.mkdir()
+        task = external / 'task.md'
+        task.write_text('REGISTERED_TASK_DECISION', encoding='utf8')
+        self.state['bindings'] = [{'path': str(external), 'identity': None, 'taskRecord': str(task)}]
+        self.call('SessionStart')
+        native = hooks.native
+        for value in (external, task):
+            with self.subTest(value=str(value)):
+                self.preferences.write_text('PREFERENCE_' + value.name, encoding='utf8')
+                def with_failure(path, policy):
+                    if str(path) == str(value):
+                        raise ValueError('cannot resolve registered task location')
+                    return native(path, policy)
+                with mock.patch.object(hooks, 'native', with_failure):
+                    text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+                    self.assertIn('PREFERENCE_' + value.name, text)
+                    self.assertIn('任务资料位置无法读取', text)
+                    self.assertNotIn('REGISTERED_TASK_DECISION', text)
+                    self.assertEqual(self.call('UserPromptSubmit'), {})
+                self.call('UserPromptSubmit')
+
+    def test_reordering_unchanged_preference_sources_does_not_invent_precedence(self):
+        other = self.root / 'other-preferences.md'
+        other.write_text('OTHER_PREFERENCE', encoding='utf8')
+        self.policy['contextFiles'].append(str(other))
+        self.call('SessionStart')
+        self.policy['contextFiles'].reverse()
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_resume_and_compaction_refresh_unchanged_context(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('RECOVER_TASK', encoding='utf8')
+        self.call('UserPromptSubmit')
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+        for source in ('resume', 'compact'):
+            with self.subTest(source=source):
+                self.state = json.loads(json.dumps(self.state))
+                text = self.call('SessionStart', source=source)['hookSpecificOutput']['additionalContext']
+                self.assertIn('白话', text)
+                self.assertIn('RECOVER_TASK', text)
+                self.assertIn('--session', text)
+                self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_legacy_state_refreshes_once_without_resetting_bindings(self):
+        self.call('SessionStart')
+        self.state.pop('contextSources')
+        self.state['contextHash'] = 'legacy-combined-fingerprint'
+        bindings = json.loads(json.dumps(self.state['bindings']))
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('完整刷新', text)
+        self.assertIn('白话', text)
+        self.assertIn('--session', text)
+        self.assertEqual(self.state['bindings'], bindings)
+        self.assertNotIn('contextHash', self.state)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+
+    def test_incremental_context_and_read_failures_work_across_hook_processes(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('PERSISTED_TASK_ONE', encoding='utf8')
+        command = [sys.executable, str(SCRIPT), '--policy', str(self.policy_path)]
+        def invoke(name):
+            result = subprocess.run(command, input=json.dumps(self.event(name)),
+                                    capture_output=True, text=True, encoding='utf8', check=True)
+            return json.loads(result.stdout)
+        self.assertIn('白话', invoke('SessionStart')['hookSpecificOutput']['additionalContext'])
+        self.assertEqual(invoke('UserPromptSubmit'), {})
+        task.write_text('PERSISTED_TASK_TWO', encoding='utf8')
+        text = invoke('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('PERSISTED_TASK_TWO', text)
+        self.assertNotIn('白话', text)
+        self.preferences.unlink()
+        task.write_text('PERSISTED_TASK_THREE', encoding='utf8')
+        text = invoke('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('该来源不可读取', text)
+        self.assertIn('PERSISTED_TASK_THREE', text)
+        self.assertEqual(invoke('UserPromptSubmit'), {})
+        state_file = next(Path(self.policy['stateDir']).glob('*.json'))
+        saved = state_file.read_text(encoding='utf8')
+        self.assertNotIn('PERSISTED_TASK_THREE', saved)
+        self.assertNotIn('白话', saved)
 
     def test_outside_write_is_denied_without_touching_files(self):
         target = self.root / 'other.txt'; target.write_text('keep me')
@@ -147,7 +384,7 @@ class HookTests(unittest.TestCase):
         self.assertNotIn('DEFAULT_PRIVATE_TEXT', text)
         selected.unlink()
         text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
-        self.assertIn('已登记的任务记录不可读取', text)
+        self.assertIn('任务记录不可读取', text)
         self.assertNotIn('DEFAULT_PRIVATE_TEXT', text)
 
     def test_automatic_record_rejects_linked_external_folder_or_file(self):
@@ -170,7 +407,7 @@ class HookTests(unittest.TestCase):
         self.state['bindings'][0]['taskRecord'] = str(external_record)
         text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
         self.assertIn('EXTERNAL_PRIVATE_MATERIAL', text)
-        self.assertLess(text.index('白话'), text.index('当前任务资料参考'))
+        self.assertNotIn('白话', text)
         self.assertLess(text.index('当前任务资料参考'), text.index('EXTERNAL_PRIVATE_MATERIAL'))
 
     def test_long_record_keeps_original_goal_and_latest_decision_and_detects_middle_edits(self):
@@ -183,7 +420,9 @@ class HookTests(unittest.TestCase):
         self.assertIn('中间内容省略', text)
         self.assertEqual(self.call('UserPromptSubmit'), {})
         task.write_text('ORIGINAL_GOAL' + 'x' * 8000 + 'middle changed' + 'x' * 8000 + 'LATEST_DECISION', encoding='utf8')
-        self.assertIn('任务记录参考', self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext'])
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('任务记录参考', text)
+        self.assertNotIn('白话', text)
 
     def test_skill_and_explicit_topic_changes_notify_once_without_loading_body(self):
         skill = self.root / 'skill'
@@ -206,6 +445,25 @@ class HookTests(unittest.TestCase):
             text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
             self.assertIn(str(topic), text)
             self.assertNotIn('UPDATED_PRIVATE_TOPIC_BODY', text)
+
+    def test_unreadable_guidance_does_not_hide_context_updates(self):
+        topic = self.root / 'topic.md'
+        topic.write_text('PRIVATE_TOPIC_BODY', encoding='utf8')
+        self.policy['watchFiles'] = [str(topic)]
+        self.call('SessionStart')
+        self.preferences.write_text('PREFERENCE_STILL_UPDATES', encoding='utf8')
+        read_bytes = Path.read_bytes
+        def with_failure(path):
+            if path == topic:
+                raise PermissionError('blocked topic')
+            return read_bytes(path)
+        with mock.patch.object(Path, 'read_bytes', with_failure):
+            text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+            self.assertIn('PREFERENCE_STILL_UPDATES', text)
+            self.assertIn(str(topic), text)
+            self.assertIn('本次不可读取', text)
+            self.assertNotIn('PRIVATE_TOPIC_BODY', text)
+            self.assertEqual(self.call('UserPromptSubmit'), {})
 
     def test_record_uses_most_specific_current_binding_or_reports_ambiguity(self):
         self.call('SessionStart')
