@@ -32,6 +32,28 @@ class InstallProtection(unittest.TestCase):
         self.assertEqual(private.read_bytes(), b"private\x00bytes")
         self.assertEqual((self.target / "custom.md").read_text(), "local customization")
 
+    def test_retirement_uses_previous_release_and_preserves_local_edits(self):
+        previous = self.root / "previous"
+        previous.mkdir()
+        (previous / "SKILL.md").write_bytes(b"old")
+        (previous / "old.md").write_bytes(b"old instructions")
+        module.update(previous, self.target)
+        local_edit = self.target / "old.md"
+        local_edit.write_bytes(b"user edit")
+        with self.assertRaisesRegex(ValueError, "local changes"):
+            module.update(self.source, self.target, previous_source=previous)
+        self.assertEqual((self.target / "SKILL.md").read_bytes(), b"old")
+        self.assertEqual(local_edit.read_bytes(), b"user edit")
+        local_edit.write_bytes((previous / "old.md").read_bytes())
+        (self.target / "user.md").write_bytes(b"keep")
+        preview = module.update(self.source, self.target, dry_run=True, previous_source=previous)
+        self.assertEqual(preview["retired"], ["old.md"])
+        self.assertTrue(local_edit.exists())
+        receipt = module.update(self.source, self.target, previous_source=previous)
+        self.assertFalse(local_edit.exists())
+        self.assertEqual((self.target / "user.md").read_bytes(), b"keep")
+        self.assertEqual(receipt["sha256"]["SKILL.md"], module.digest(self.source / "SKILL.md"))
+
     def test_export_excludes_private_source_without_reading_linked_private_directory(self):
         outside = self.root / "private"
         outside.mkdir()

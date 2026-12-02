@@ -213,6 +213,58 @@ def bind_message(session, policy_path):
     return ' '.join('"' + arg + '"' if ' ' in arg else arg for arg in args)
 
 
+def task_context(cwd, bindings, policy):
+    """Use registered records, or one conventional record in the current work folder."""
+    registered = [binding for binding in bindings if binding.get('taskRecord')]
+    current = [binding for binding in registered if within(cwd, native(binding['path'], policy))]
+    if current:
+        registered = [max(current, key=lambda binding: len(binding['path']))]
+    paths = list(dict.fromkeys(native(binding['taskRecord'], policy) for binding in registered))
+    notes = []
+    if len(paths) > 1:
+        return ['本会话登记了多份任务记录，请核对当前任务后重新登记现行文件：\n' +
+                '\n'.join(str(path) for path in paths)], []
+    if not paths:
+        work = (cwd / 'work').resolve()
+        candidates = [work / name for name in
+                      ('task.md', 'task-state.md', 'task-record.md', 'task-notes.md')]
+        if within(work, cwd.resolve()):
+            paths = [path for path in candidates if within(path.resolve(), work) and path.is_file()]
+        if len(paths) > 1:
+            notes.append('发现多份任务记录，请按当前任务确认后用 bind --task-record 登记现行文件：\n' +
+                         '\n'.join(str(path) for path in paths))
+            paths = []
+    records, fingerprints = [], []
+    for path in paths:
+        if not path.is_file():
+            notes.append('已登记的任务记录不可读取，请核对原位置：' + str(path))
+            continue
+        record = path.read_text(encoding='utf-8-sig')
+        fingerprints.append(hashlib.sha256(record.encode()).hexdigest())
+        if len(record) > 6000:
+            record = record[:3000] + '\n\n[中间内容省略，完整要求须读取原文件]\n\n' + record[-3000:]
+            label = '开头及末尾节选'
+        else:
+            label = '全文'
+        records.append(f'任务记录参考（最新用户决定优先；{label}；原位置：{path}）：\n' + record)
+    return records + notes, fingerprints
+
+
+def changed_guidance(policy, state):
+    """Watch explicit guidance files without injecting their entire contents."""
+    paths = [Path(__file__).resolve().parent.parent / 'SKILL.md']
+    paths += [native(path, policy) for path in policy.get('watchFiles', [])]
+    fingerprints = {}
+    for path in dict.fromkeys(paths):
+        fingerprints[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    previous = state.get('guidanceHashes', {})
+    changed = [path for path, digest in fingerprints.items() if previous.get(path) != digest or path not in previous]
+    state['guidanceHashes'] = fingerprints
+    if changed:
+        return '协作指导文件新增或变化，请读取与当前任务相关的文件后继续：\n' + '\n'.join(changed)
+    return ''
+
+
 def dispatch(event, policy, state, policy_path):
     name = event['hook_event_name']; session = event['session_id']
     cwd = native(event['cwd'], policy)
@@ -229,17 +281,17 @@ def dispatch(event, policy, state, policy_path):
     state['checkedAt'] = datetime.now(timezone.utc).isoformat()
     if name in ('SessionStart', 'UserPromptSubmit'):
         texts = [native(p, policy).read_text(encoding='utf-8-sig') for p in policy['contextFiles']]
-        records = []
-        for path in [cwd / 'work/task.md', *(native(b['taskRecord'], policy) for b in state['bindings'] if b.get('taskRecord'))]:
-            if path.is_file():
-                record = path.read_text(encoding='utf-8-sig')
-                label = '末尾节选，不能当作完整需求' if len(record) > 6000 else '全文'
-                records.append(f'任务记录参考（最新用户决定优先；{label}；原位置：{path}）：\n' + record[-6000:])
-        fingerprint = hashlib.sha256('\n'.join(texts + records).encode()).hexdigest()
+        records, record_hashes = task_context(cwd, state['bindings'], policy)
+        guidance = changed_guidance(policy, state)
+        fingerprint = hashlib.sha256('\n'.join(texts + records + record_hashes).encode()).hexdigest()
         if name == 'UserPromptSubmit' and state.get('contextHash') == fingerprint:
-            return {}
+            return context(name, guidance) if guidance else {}
         state['contextHash'] = fingerprint
-        text = '以下为本机已确认的协作选择，不扩大本次授权。\n' + '\n'.join(texts + records)
+        text = '以下为本机已确认的协作选择，不扩大本次授权。\n' + '\n'.join(texts)
+        if records:
+            text += '\n\n当前任务资料参考（须核对与当前请求是否同一任务）\n' + '\n'.join(records)
+        if guidance:
+            text += '\n' + guidance
         text += '\n写到当前目录之外前，先核对实际任务位置并登记。登记只记录已获授权的目录，不代表新授权：\n' + bind_message(session, policy_path)
         return context(name, text)
     if name == 'PreToolUse':
@@ -350,7 +402,9 @@ def main():
                 path = native(args.root, policy)
                 if not path.is_dir():
                     raise ValueError('登记目录不存在：' + str(path))
-                binding = {'path': str(path), 'identity': identity(path, policy), 'owned': args.owned}
+                existing = next((b for b in state.get('bindings', []) if b['path'] == str(path)), {})
+                binding = {**existing, 'path': str(path), 'identity': identity(path, policy),
+                           'owned': args.owned or existing.get('owned', False)}
                 if args.task_record:
                     record = native(args.task_record, policy)
                     if not record.is_file():

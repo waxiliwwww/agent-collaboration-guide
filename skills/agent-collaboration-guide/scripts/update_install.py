@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Copy public skill files without reading, exporting, or replacing local/ data."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,11 @@ def public_files(source):
     return source, sorted(files)
 
 
-def update(source, target, init_local=False, dry_run=False):
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def update(source, target, init_local=False, dry_run=False, previous_source=None):
     source, files = public_files(source)
     raw_target = Path(target).absolute()
     for component in [raw_target, *raw_target.parents]:
@@ -44,8 +49,14 @@ def update(source, target, init_local=False, dry_run=False):
     target = raw_target.resolve()
     if source == target or source in target.parents or target in source.parents:
         raise ValueError("source and target must be separate directories")
+    retired = []
+    if previous_source is not None:
+        previous_source, previous_files = public_files(previous_source)
+        if previous_source == target or target in previous_source.parents or previous_source in target.parents:
+            raise ValueError("previous source must be a separate public release")
+        retired = sorted(set(previous_files) - set(files))
     # Validate all destinations before changing any public file.
-    for relative in files:
+    for relative in files + retired:
         for component in [target / relative, *(target / relative).parents]:
             if component.is_symlink():
                 raise ValueError(f"destination symlink unsupported: {component}")
@@ -54,6 +65,10 @@ def update(source, target, init_local=False, dry_run=False):
         destination = target / relative
         if destination.exists() and not destination.is_file():
             raise ValueError(f"public file destination is not a file: {relative}")
+    for relative in retired:
+        destination = target / relative
+        if destination.exists() and digest(destination) != digest(previous_source / relative):
+            raise ValueError(f"retired file has local changes; review before updating: {relative}")
     preference = target / "local" / "preferences.md"
     if init_local and not preference.exists():
         private = target / "local"
@@ -62,7 +77,8 @@ def update(source, target, init_local=False, dry_run=False):
         if private.exists() and not private.is_dir():
             raise ValueError("local must be a directory")
     if dry_run:
-        return {"public_files": len(files), "local": "untouched", "dry_run": True}
+        return {"public_files": len(files), "retired": [p.as_posix() for p in retired],
+                "local": "untouched", "dry_run": True}
     target.mkdir(parents=True, exist_ok=True)
     # Stage the complete input before replacing files. Never delete the target tree.
     with tempfile.TemporaryDirectory(prefix="skill-public-") as staging:
@@ -89,7 +105,19 @@ def update(source, target, init_local=False, dry_run=False):
             "# 本地用户偏好\n\n仅记录用户已确认的选择、范围和来源；"
             "本次任务细节留任务记录。暂无已记录的长期偏好。\n", encoding="utf-8"
         )
-    return {"public_files": len(files), "local": "preserved"}
+    hashes = {}
+    for relative in files:
+        actual = digest(target / relative)
+        if actual != digest(source / relative):
+            raise ValueError(f"installed file differs from source: {relative}")
+        hashes[relative.as_posix()] = actual
+    for relative in retired:
+        destination = target / relative
+        if destination.exists():
+            if digest(destination) != digest(previous_source / relative):
+                raise ValueError(f"retired file changed during update: {relative}")
+            destination.unlink()
+    return {"public_files": len(files), "sha256": hashes, "local": "preserved"}
 
 
 def main():
@@ -98,9 +126,12 @@ def main():
     parser.add_argument("target", type=Path, help="installation or export folder")
     parser.add_argument("--init-local", action="store_true", help="create missing private preference entry")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--previous-source", type=Path,
+                        help="verified prior public release, for retiring its unchanged obsolete files")
     args = parser.parse_args()
     try:
-        print(json.dumps(update(args.source, args.target, args.init_local, args.dry_run), ensure_ascii=False))
+        print(json.dumps(update(args.source, args.target, args.init_local, args.dry_run, args.previous_source),
+                         ensure_ascii=False))
     except (OSError, ValueError) as error:
         parser.exit(1, f"skill update failed: {error}\n")
 

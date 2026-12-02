@@ -7,7 +7,7 @@
 | 事件 | 实际动作 |
 | --- | --- |
 | SessionStart | 读取配置指定的已确认选择，以及当前目录或本会话登记的任务记录；恢复和压缩后也重新带入 |
-| UserPromptSubmit | 为已经打开的会话补初始化；偏好和任务记录未变化时不重复发送 |
+| UserPromptSubmit | 为已打开的会话补初始化；偏好和任务记录变化时带入，技能入口或显式关注的专题变化时提示按需重读 |
 | PreToolUse | 对文件工具明确给出的源、目标路径核对本会话登记目录、实际仓库身份和分支；不匹配时拒绝该次文件操作 |
 | PostToolUse | 检查当前任务 outputs 下新生成或改变的文件，以及文件工具明确生成的交付文件；HTML／Markdown检查可识别的本机引用，外部资源只说明离线使用未知 |
 | Stop | 检查最后回复中的本机文件／目录链接，对本会话登记的相关项目运行已有资源检查；具体缺失交付或本任务明确标记的未交代资源可请求一次补做 |
@@ -21,6 +21,7 @@ Stop 同一轮最多请求补做一次；`stop_hook_active` 已为真时不再�
 ```json
 {
   "contextFiles": ["/private/path/preferences.md"],
+  "watchFiles": ["/private/path/project-preferences.md"],
   "stateDir": "/private/path/hook-state",
   "wslDistribution": "configured-distribution",
   "resourceChecks": [
@@ -51,6 +52,10 @@ python scripts/codex_hooks.py --policy /private/path/hook-policy.json bind \
 ```
 
 登记从现场读取仓库与分支；普通提交不会使登记过期，切换分支或更换仓库后必须先核对再更新登记。仅本任务创建的临时资源才可加 `--owned`。登记不扩大用户授权，不证明目录内所有改动属于本任务，也不替代已有取舍确认。
+
+任务记录优先使用 `--task-record` 指定的现行文件，位置和文件名可沿用项目原约定。重登同一目录会保留已登记的记录。未登记时，只检查当前目录 `work/` 下的 `task.md`、`task-state.md`、`task-record.md` 和 `task-notes.md`，解析链接后的实际路径仍须位于当前工作目录内。只有一份时自动回读，多份时列出路径，由 Agent 核对现行依据后登记。外部文档须显式登记。已登记文件缺失时报告原位置，不选另一份替代。
+
+不超过 6,000 字符的记录完整带入，更长记录带入开头和末尾各 3,000 字符并注明省略及原路径，全文变化都会触发刷新。Agent 仍须读取节选未覆盖的相关要求。登记多份记录时优先当前目录所属的最具体登记，无法确定时列路径供核对。`SKILL.md` 默认监测变化，`watchFiles` 可列出需要关注的专题，只有指导文件变化时只发送变化路径，相关任务再读正文。
 
 ## 覆盖边界与验证
 

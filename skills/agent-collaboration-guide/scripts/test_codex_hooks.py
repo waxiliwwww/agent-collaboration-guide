@@ -117,6 +117,127 @@ class HookTests(unittest.TestCase):
         self.assertEqual(response['hookSpecificOutput']['permissionDecision'], 'deny')
         self.assertEqual(target.read_text(), 'keep me')
 
+    def test_existing_nondefault_task_record_is_recovered_without_scanning(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task-state.md'
+        task.write_text('继续既定目标，不重开审批', encoding='utf8')
+        unrelated = self.cwd / 'nested/work'
+        unrelated.mkdir(parents=True)
+        (unrelated / 'task.md').write_text('其他任务秘密', encoding='utf8')
+        text = self.call('SessionStart')['hookSpecificOutput']['additionalContext']
+        self.assertIn('继续既定目标', text)
+        self.assertNotIn('其他任务秘密', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+        task.write_text('下一步核对实际成果', encoding='utf8')
+        self.assertIn('核对实际成果', self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext'])
+
+    def test_ambiguous_records_require_selection_and_explicit_record_wins(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('DEFAULT_PRIVATE_TEXT', encoding='utf8')
+        selected = self.cwd / 'work/task-notes.md'
+        selected.write_text('SELECTED_PRIVATE_TEXT', encoding='utf8')
+        text = self.call('SessionStart')['hookSpecificOutput']['additionalContext']
+        self.assertIn('发现多份任务记录', text)
+        self.assertNotIn('DEFAULT_PRIVATE_TEXT', text)
+        self.assertNotIn('SELECTED_PRIVATE_TEXT', text)
+        self.state['bindings'][0]['taskRecord'] = str(selected)
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('SELECTED_PRIVATE_TEXT', text)
+        self.assertNotIn('DEFAULT_PRIVATE_TEXT', text)
+        selected.unlink()
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('已登记的任务记录不可读取', text)
+        self.assertNotIn('DEFAULT_PRIVATE_TEXT', text)
+
+    def test_automatic_record_rejects_linked_external_folder_or_file(self):
+        outside = self.root / 'private-material'
+        outside.mkdir()
+        external_record = outside / 'task-state.md'
+        external_record.write_text('EXTERNAL_PRIVATE_MATERIAL', encoding='utf8')
+        work = self.cwd / 'work'
+        try:
+            work.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest('Host cannot create symlinks')
+        text = self.call('SessionStart')['hookSpecificOutput']['additionalContext']
+        self.assertNotIn('EXTERNAL_PRIVATE_MATERIAL', text)
+        work.unlink()
+        work.mkdir()
+        (work / 'task-state.md').symlink_to(external_record)
+        text = self.call('SessionStart')['hookSpecificOutput']['additionalContext']
+        self.assertNotIn('EXTERNAL_PRIVATE_MATERIAL', text)
+        self.state['bindings'][0]['taskRecord'] = str(external_record)
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('EXTERNAL_PRIVATE_MATERIAL', text)
+        self.assertLess(text.index('白话'), text.index('当前任务资料参考'))
+        self.assertLess(text.index('当前任务资料参考'), text.index('EXTERNAL_PRIVATE_MATERIAL'))
+
+    def test_long_record_keeps_original_goal_and_latest_decision_and_detects_middle_edits(self):
+        (self.cwd / 'work').mkdir()
+        task = self.cwd / 'work/task.md'
+        task.write_text('ORIGINAL_GOAL' + 'x' * 16000 + 'LATEST_DECISION', encoding='utf8')
+        text = self.call('SessionStart')['hookSpecificOutput']['additionalContext']
+        self.assertIn('ORIGINAL_GOAL', text)
+        self.assertIn('LATEST_DECISION', text)
+        self.assertIn('中间内容省略', text)
+        self.assertEqual(self.call('UserPromptSubmit'), {})
+        task.write_text('ORIGINAL_GOAL' + 'x' * 8000 + 'middle changed' + 'x' * 8000 + 'LATEST_DECISION', encoding='utf8')
+        self.assertIn('任务记录参考', self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext'])
+
+    def test_skill_and_explicit_topic_changes_notify_once_without_loading_body(self):
+        skill = self.root / 'skill'
+        (skill / 'scripts').mkdir(parents=True)
+        entry = skill / 'SKILL.md'
+        entry.write_text('version one', encoding='utf8')
+        topic = self.root / 'topic.md'
+        topic.write_text('PRIVATE_TOPIC_BODY', encoding='utf8')
+        self.policy['watchFiles'] = [str(topic)]
+        with mock.patch.object(hooks, '__file__', str(skill / 'scripts/codex_hooks.py')):
+            self.call('SessionStart')
+            self.assertEqual(self.call('UserPromptSubmit'), {})
+            entry.write_text('version two', encoding='utf8')
+            text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+            self.assertIn(str(entry), text)
+            self.assertNotIn(str(topic), text)
+            self.assertNotIn('白话', text)
+            self.assertEqual(self.call('UserPromptSubmit'), {})
+            topic.write_text('UPDATED_PRIVATE_TOPIC_BODY', encoding='utf8')
+            text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+            self.assertIn(str(topic), text)
+            self.assertNotIn('UPDATED_PRIVATE_TOPIC_BODY', text)
+
+    def test_record_uses_most_specific_current_binding_or_reports_ambiguity(self):
+        self.call('SessionStart')
+        current = self.cwd / 'consensus.md'
+        current.write_text('CURRENT_TASK', encoding='utf8')
+        other = self.root / 'other'
+        other.mkdir()
+        other_record = other / 'consensus.md'
+        other_record.write_text('OTHER_TASK', encoding='utf8')
+        self.state['bindings'][0]['taskRecord'] = str(current)
+        self.state['bindings'].append({'path': str(other), 'identity': None, 'taskRecord': str(other_record)})
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('CURRENT_TASK', text)
+        self.assertNotIn('OTHER_TASK', text)
+        self.cwd = self.root
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('多份任务记录', text)
+        self.assertNotIn('CURRENT_TASK', text)
+        self.assertNotIn('OTHER_TASK', text)
+
+    def test_rebinding_root_preserves_task_record(self):
+        task = self.cwd / 'existing-consensus.md'
+        task.write_text('KEEP_REGISTERED_CONSENSUS', encoding='utf8')
+        command = [sys.executable, str(SCRIPT), '--policy', str(self.policy_path),
+                   'bind', '--session', 'session-one', '--root', str(self.cwd)]
+        subprocess.run(command + ['--task-record', str(task)], check=True, stdout=subprocess.PIPE)
+        subprocess.run(command, check=True, stdout=subprocess.PIPE)
+        state_file = next(Path(self.policy['stateDir']).glob('*.json'))
+        self.state = json.loads(state_file.read_text(encoding='utf8'))
+        text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']
+        self.assertIn('KEEP_REGISTERED_CONSENSUS', text)
+
     def test_registered_repo_allows_commits_but_rejects_branch_drift(self):
         repo = self.repository('repo')
         self.call('SessionStart')
