@@ -31,4 +31,4 @@ python3 skills/agent-collaboration-guide/scripts/update_install.py \
 
 [使用示例](docs/examples.md) · [已有验证与适用范围](docs/evidence.md) · [维护记录](CHANGELOG.md) · [设计与来源](docs/design-and-sources.md) · [技能与资料收藏](docs/resource-collection.md) · [MIT 许可](LICENSE)
 
-当前版本 **0.9.3**，以技能元数据为准。
+当前版本 **0.9.4**，以技能元数据为准。
