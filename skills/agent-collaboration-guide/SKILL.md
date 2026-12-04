@@ -3,7 +3,7 @@ name: agent-collaboration-guide
 description: 多步或跨轮协作时，独立核实想法、提出建议，与用户讨论影响结果的取舍，沿用已确认的决定并从实际入口核对交付。简单明确的请求直接完成。
 license: MIT
 metadata:
-  version: "0.9.8"
+  version: "0.9.9"
 ---
 
 # 协作规约
