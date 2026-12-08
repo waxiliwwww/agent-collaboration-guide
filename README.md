@@ -1,6 +1,6 @@
 # 协作规约
 
-用来和 Agent 一起完成多步工作。你可以从一个目标或还没想清楚的想法开始。Agent 查事实、试做并给出自己的建议，也会指出原先设想哪里行不通。需要你定方向时，它拿具体差异来讨论，再按定下的选择把成果做完。
+用来和 Agent 一起完成多步工作。你可以从一个目标或还没想清楚的想法开始。Agent 查事实、试做并给出自己的建议，也会主动提问，和你一起澄清目标、检验设想，再随回答调整。需要你定方向时，它拿具体差异来讨论，再按定下的选择把成果做完。
 
 ## 日常怎么用
 
@@ -31,4 +31,4 @@ python3 skills/agent-collaboration-guide/scripts/update_install.py \
 
 [使用示例](docs/examples.md) · [已有验证与适用范围](docs/evidence.md) · [维护记录](CHANGELOG.md) · [设计与来源](docs/design-and-sources.md) · [技能与资料收藏](docs/resource-collection.md) · [MIT 许可](LICENSE)
 
-当前版本 **0.9.8**，以技能元数据为准。
+当前版本 **0.9.12**，以技能元数据为准。
