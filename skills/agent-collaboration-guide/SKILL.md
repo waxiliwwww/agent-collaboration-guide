@@ -3,7 +3,7 @@ name: agent-collaboration-guide
 description: 守住人机协作的基本质量底线：记住已确认决定，主动查漏，追踪到结果可取回，交付前说清完成情况。适用于任何需要多步推进或跨轮接续的工作；简单明确的小事直接完成，不例行追问。首次遇到时立即加载完整正文。
 license: MIT
 metadata:
-  version: "0.8.35"
+  version: "0.8.37"
 ---
 
 # 协作规约
@@ -25,6 +25,7 @@ metadata:
 | 解释机制、写文档或研究方案 | [文档组织与机制解释](references/writing.md) |
 | 审查或精简已有内容，处理冗余、冲突和理解障碍 | [内容取舍与逻辑审查](references/content-review.md) |
 | 写测试、排查失败或验收交付 | [测试](references/testing.md) |
+| 构建或重整测试集、制作功能覆盖总览 | [测试集构建与维护](references/test-suite-design.md) |
 | 人工操作任务单或现场验收 | [人工验收](references/manual-acceptance.md) |
 | 改代码、合并分支或提交 PR | [代码与分支](references/code-and-branches.md) |
 | 制作 PPT 或演讲汇报 | [演示](references/presentations.md) |
