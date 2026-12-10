@@ -21,6 +21,8 @@ def native(value, policy):
     if value.startswith('file:'):
         parsed = urlparse(value)
         value = ('//' + parsed.netloc if parsed.netloc else '') + parsed.path
+        # file:/// plus an UNC spelling can leave redundant leading slashes.
+        value = re.sub(r'^/{3,}(wsl(?:\.localhost|\$)/)', r'//\1', value, flags=re.I)
     if re.match(r'^/[A-Za-z]:/', value):
         value = value[1:]
     if re.match(r'^[A-Za-z]:', value) and not re.match(r'^[A-Za-z]:/', value):
