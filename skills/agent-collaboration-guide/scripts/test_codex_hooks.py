@@ -588,6 +588,23 @@ class HookTests(unittest.TestCase):
 
 
 class CrossPlatformPathTests(unittest.TestCase):
+    @unittest.skipUnless(os.name != 'nt' and os.environ.get('WSL_DISTRO_NAME'), 'real WSL UNC storage')
+    def test_file_uri_wsl_unc_reads_original_file(self):
+        with tempfile.TemporaryDirectory(prefix='uri regression ') as folder:
+            original = Path(folder) / 'original.txt'
+            original.write_text('original file content', encoding='utf8')
+            distro = os.environ['WSL_DISTRO_NAME']
+            for host in ('wsl.localhost', 'wsl$'):
+                uri = 'file://///' + host + '/' + distro + str(original).replace(' ', '%20')
+                with self.subTest(uri=uri):
+                    resolved = hooks.native(uri, {})
+                    self.assertEqual(resolved, original.resolve())
+                    self.assertEqual(resolved.read_text(encoding='utf8'), 'original file content')
+            for authority in ('wsl.localhost/DefinitelyAnotherDistribution', 'network-server/share'):
+                with self.subTest(authority=authority), self.assertRaises(ValueError):
+                    hooks.native('file://///' + authority + str(original), {})
+            self.assertEqual(list(Path(folder).iterdir()), [original])
+
     def test_drive_relative_path_is_rejected(self):
         with self.assertRaises(ValueError):
             hooks.native('C:relative-state', {})
