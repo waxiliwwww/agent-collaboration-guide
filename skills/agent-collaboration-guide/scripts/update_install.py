@@ -12,7 +12,11 @@ EXCLUDED = {"local", ".git", "__pycache__", ".installation.json"}
 
 
 def public_files(source):
-    source = Path(source).resolve()
+    source = Path(source).absolute()
+    for component in [source, *source.parents]:
+        if component.is_symlink():
+            raise ValueError(f"source path must not contain a symlink: {component}")
+    source = source.resolve()
     if not (source / "SKILL.md").is_file():
         raise ValueError("source must contain SKILL.md")
     files = []
@@ -40,7 +44,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def update(source, target, init_local=False, dry_run=False, previous_source=None):
+def _update(source, target, init_local=False, dry_run=False, previous_source=None):
     source, files = public_files(source)
     raw_target = Path(target).absolute()
     for component in [raw_target, *raw_target.parents]:
@@ -60,6 +64,8 @@ def update(source, target, init_local=False, dry_run=False, previous_source=None
         for component in [target / relative, *(target / relative).parents]:
             if component.is_symlink():
                 raise ValueError(f"destination symlink unsupported: {component}")
+            if component != target / relative and component.exists() and not component.is_dir():
+                raise ValueError(f"destination parent is not a directory: {component}")
             if component == target:
                 break
         destination = target / relative
@@ -79,7 +85,7 @@ def update(source, target, init_local=False, dry_run=False, previous_source=None
     if dry_run:
         return {"public_files": len(files), "retired": [p.as_posix() for p in retired],
                 "local": "untouched", "dry_run": True}
-    target.mkdir(parents=True, exist_ok=True)
+    expected = {relative: digest(source / relative) for relative in files}
     # Stage the complete input before replacing files. Never delete the target tree.
     with tempfile.TemporaryDirectory(prefix="skill-public-") as staging:
         staging = Path(staging)
@@ -87,6 +93,15 @@ def update(source, target, init_local=False, dry_run=False, previous_source=None
             staged = staging / relative
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / relative, staged)
+        # Compare both the staged bytes and the current source before any replacement.
+        # A changed input must not silently produce a release assembled from two versions.
+        _, current_files = public_files(source)
+        if current_files != files or any(
+            digest(staging / relative) != expected[relative]
+            or digest(source / relative) != expected[relative] for relative in files
+        ):
+            raise ValueError("public source changed during staging; retry from a stable release")
+        target.mkdir(parents=True, exist_ok=True)
         for relative in files:
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -108,8 +123,8 @@ def update(source, target, init_local=False, dry_run=False, previous_source=None
     hashes = {}
     for relative in files:
         actual = digest(target / relative)
-        if actual != digest(source / relative):
-            raise ValueError(f"installed file differs from source: {relative}")
+        if actual != expected[relative]:
+            raise ValueError(f"installed file differs from staged release: {relative}")
         hashes[relative.as_posix()] = actual
     for relative in retired:
         destination = target / relative
@@ -118,6 +133,28 @@ def update(source, target, init_local=False, dry_run=False, previous_source=None
                 raise ValueError(f"retired file changed during update: {relative}")
             destination.unlink()
     return {"public_files": len(files), "sha256": hashes, "local": "preserved"}
+
+
+def update(source, target, init_local=False, dry_run=False, previous_source=None):
+    # Preview catches invalid inputs without creating a target or lock directory.
+    preview = _update(source, target, init_local, True, previous_source)
+    if dry_run:
+        return preview
+    target = Path(target).absolute()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = target.with_name("." + target.name + ".updating")
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise ValueError(
+            f"another update may be active: {lock}; retry after it finishes; "
+            "remove a stale lock only after verifying no updater is running"
+        ) from None
+    try:
+        # Recheck inside the lock: the previous writer may have changed the target.
+        return _update(source, target, init_local, False, previous_source)
+    finally:
+        lock.rmdir()
 
 
 def main():

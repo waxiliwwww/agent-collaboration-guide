@@ -1,6 +1,9 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
+import time
 import unittest
 from unittest import mock
 
@@ -130,6 +133,89 @@ class InstallProtection(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 module.update(self.source, self.target)
         self.assertFalse(self.target.exists())
+
+
+    def test_blocked_parent_rejected_before_any_public_replacement(self):
+        self.target.mkdir()
+        (self.target / "SKILL.md").write_text("installed old version")
+        (self.target / "references").write_text("user file")
+        (self.source / "references").mkdir()
+        (self.source / "references/guide.md").write_text("new guide")
+        with self.assertRaises((ValueError, OSError)):
+            module.update(self.source, self.target)
+        self.assertEqual((self.target / "SKILL.md").read_text(), "installed old version")
+        self.assertEqual((self.target / "references").read_text(), "user file")
+
+    def test_source_change_during_staging_leaves_installation_unchanged(self):
+        self.target.mkdir()
+        (self.target / "SKILL.md").write_text("installed old version")
+        (self.source / "z.md").write_text("initial reference")
+        copy = module.shutil.copy2
+        def changed(source, destination, *args, **kwargs):
+            result = copy(source, destination, *args, **kwargs)
+            if Path(source) == self.source / "SKILL.md":
+                (self.source / "z.md").write_text("changed during staging")
+            return result
+        with mock.patch.object(module.shutil, "copy2", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "source changed"):
+                module.update(self.source, self.target)
+        self.assertEqual((self.target / "SKILL.md").read_text(), "installed old version")
+        self.assertFalse((self.target / "z.md").exists())
+
+    def test_public_source_root_symlink_is_rejected(self):
+        linked = self.root / "linked-source"
+        linked.symlink_to(self.source, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            module.update(linked, self.target)
+        self.assertFalse(self.target.exists())
+
+
+    def test_concurrent_updater_is_rejected_then_can_retry(self):
+        ready, release = self.root / "ready", self.root / "release"
+        script = """
+import importlib.util, pathlib, sys, time
+spec = importlib.util.spec_from_file_location('updater', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+copy = m.shutil.copy2
+paused = False
+def pause_copy(*args, **kwargs):
+    global paused
+    if not paused:
+        paused = True
+        pathlib.Path(sys.argv[4]).touch()
+        deadline = time.monotonic() + 15
+        while not pathlib.Path(sys.argv[5]).exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError('test release missing')
+            time.sleep(.02)
+    return copy(*args, **kwargs)
+m.shutil.copy2 = pause_copy
+m.update(sys.argv[2], sys.argv[3])
+"""
+        process = subprocess.Popen([sys.executable, "-c", script, str(SCRIPT),
+                                    str(self.source), str(self.target), str(ready), str(release)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertTrue(ready.exists(), "first updater did not reach staging")
+            with self.assertRaisesRegex(ValueError, "update may be active"):
+                module.update(self.source, self.target)
+            self.assertFalse((self.target / "SKILL.md").exists())
+        finally:
+            release.touch()
+            try:
+                stdout, stderr = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+        self.assertEqual(process.returncode, 0, stderr.decode())
+        (self.source / "SKILL.md").write_text("next release")
+        module.update(self.source, self.target)
+        self.assertEqual((self.target / "SKILL.md").read_text(), "next release")
 
 
 if __name__ == "__main__":
