@@ -3,7 +3,7 @@ name: agent-collaboration-guide
 description: 多步或跨轮协作时，独立核实想法，主动提问并校准理解，与用户讨论影响结果的取舍，沿用已确认的决定并从实际入口核对交付。简单明确的请求直接完成。
 license: MIT
 metadata:
-  version: "0.9.17"
+  version: "0.9.18"
 ---
 
 # 协作规约
@@ -32,7 +32,7 @@ metadata:
 
 推进中在[同一份现行记录](references/decisions-and-review.md#一份当前依据)里维护从起点到终点的任务地图：关键路径、当前位置、重要决定与依据、已验证结果和剩余缺口。复用现有任务文档和原件，不抄过程流水账；记录随复杂度裁剪，简单任务在对话中说清即可。目标或路线变化时留下原因与影响，需要用户决定的差异及时提出。项目入口只指位置，启用[对话钩子](references/codex-hooks.md)时登记记录；接手时核对现行原件，前提变了就重新查证。
 
-阶段做完、反馈到达或某一步受阻时，对照约定终点查缺口，能自行取证或试做就继续。确需用户决定时，先完成不依赖选择的核查，在本轮最后一条回复里拿具体成果征询：首选与另一选择哪里不同，会影响哪些成品？若已异步征询，独立工作做完就收住本轮，共用这个答案的工作留到回复后。接到选择，逐份改受影响的原件，沿用已认可部分，完成原定交付。用户已委托选路时自行选定并继续，仍需澄清会改变结果的目标缺口；超出约定改动已认可部分，先给差异并等用户表态。新发现改变建议时，把最能说明后果的成果片段放在当轮回复中。
+阶段做完、反馈到达或某一步受阻时，对照约定终点查缺口，能自行取证或试做就继续。需求含义不清且会改变工作对象或验收结果时，及时说明当前理解和差别并澄清，不等到实现或收尾后才问。确需用户作方案取舍或授权时，先完成必要且不依赖选择的核查，拿具体成果征询：首选与另一选择哪里不同，会影响哪些成品？若已异步征询，独立工作做完就收住本轮，共用这个答案的工作留到回复后。接到选择，逐份改受影响的原件，沿用已认可部分，完成原定交付。用户已委托选路时自行选定并继续，仍需澄清会改变结果的目标缺口；超出约定改动已认可部分，先给差异并等用户表态。新发现改变建议时，把最能说明后果的成果片段放在当轮回复中。
 
 ### 核对交付与纠正
 
@@ -60,4 +60,5 @@ metadata:
 | 项目开发，按当前工作选读 | [实现与 Git 交接](references/code-and-branches.md) · [复现、验证改动](references/testing.md) · [新建或重整测试集](references/test-suite-design.md) · [交给他人验收](references/manual-acceptance.md) |
 | 汇报、某一步卡住、分工交接或准备结束 | [接着做什么，怎样讲清结果](references/collaboration-triggers.md) |
 | 决定变化、反馈反复或恢复任务 | [决定与反馈](references/decisions-and-review.md) |
-| 使用或维护本技能 | [选择专用技能](references/recommended-skills.md) · [本机配置及更新](references/local-profile.md) · [可选 Codex 钩子](references/codex-hooks.md) |
+| 评估或修改本技能的协作行为与内容 | [从实际偏差判断改哪里](references/decisions-and-review.md#什么能从偏好进入公共方法) · [用任务执行验证](references/collaboration-triggers.md#维护时怎样验证) · [检查遗漏与冲突](references/content-review.md) |
+| 选择专用技能、安装配置或接入钩子 | [选择专用技能](references/recommended-skills.md) · [本机配置及更新](references/local-profile.md) · [可选 Codex 钩子](references/codex-hooks.md) |
