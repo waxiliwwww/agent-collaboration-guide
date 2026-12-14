@@ -1,5 +1,9 @@
 # 修订记录
 
+## 0.9.21 — 2026-12-14
+
+复杂任务首次复述时，用实际使用场景讲清可观察的预期结果及判断依据；新信息改变结果时，说清具体变化。参考 [poteto-mode 的开场复述](https://raw.githubusercontent.com/cursor/plugins/main/pstack/skills/poteto-mode/SKILL.md)和 [Matt Pocock 的场景推敲](https://raw.githubusercontent.com/mattpocock/skills/main/skills/engineering/domain-modeling/SKILL.md)。
+
 ## 0.9.20 — 2026-12-14
 
 明确何时按主题拆分 PR、何时合在一起，以及如何交代依赖、合并顺序和验证范围。
