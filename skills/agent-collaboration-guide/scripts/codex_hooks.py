@@ -72,12 +72,14 @@ def within(path, root):
     return path == root or root in path.parents
 
 
-def run_git(path, *args):
+def run_git(path, *args, missing_ref_ok=False):
     value = str(path).replace('\\', '/')
     match = re.match(r'^//wsl(?:\.localhost|\$)/([^/]+)(/.*)$', value, re.I)
     command = ['wsl.exe', '-d', match[1], '--cd', match[2], '--', 'git', *args] if os.name == 'nt' and match else ['git', '-C', str(path), *args]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             timeout=5, env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'})
+    if missing_ref_ok and result.returncode == 1:
+        return None
     if result.returncode:
         raise RuntimeError(result.stderr.decode('utf8', errors='replace').strip())
     return result.stdout.decode('utf8').strip()
@@ -396,36 +398,7 @@ def dispatch(event, policy, state, policy_path):
         errors, warnings = [], []
         for path in local_links(event.get('last_assistant_message'), policy):
             bad, notes = check_artifact(path, policy); errors += bad; warnings += notes
-        checks = []
-        for check in policy.get('resourceChecks', []):
-            repo = native(check['repository'], policy)
-            relevant = [b for b in state['bindings'] if b['identity'] and Path(b['identity']['common']) == native(check['gitCommonDir'], policy)]
-            if not relevant:
-                continue
-            try:
-                result = subprocess.run(check['command'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        timeout=check.get('timeoutSeconds', 10))
-                info = (result.stdout + result.stderr).decode('utf8', errors='replace').strip()
-                checks.append({'repository': str(repo), 'exitCode': result.returncode, 'output': info})
-                if result.returncode:
-                    warnings.append('资源检查未通过，须说明具体遗留项；不能自行删除其他任务资源：\n' + info)
-                    # Only resources explicitly marked owned by this task can trigger a continuation.
-                    owned = [b for b in relevant if b.get('owned')]
-                    findings = []
-                    for line in info.splitlines():
-                        try:
-                            item = json.loads(line.split('] ', 1)[-1])
-                            if isinstance(item, dict): findings.append(item)
-                        except ValueError:
-                            continue
-                    def belongs(item, binding):
-                        return (item.get('branch') == binding['identity']['branch'] or
-                                bool(item.get('path')) and native(item['path'], policy) == Path(binding['path']))
-                    if owned and result.returncode == 1 and any(belongs(item, b) for item in findings for b in owned):
-                        errors.append('本任务登记的临时资源尚未处理，先核对合入与保留理由；未授权时不能强删。')
-            except (OSError, subprocess.TimeoutExpired) as error:
-                warnings.append('资源检查未运行完，不能说已通过：' + str(error))
-        state['lastStop'] = {'turn': event.get('turn_id'), 'errors': errors, 'warnings': warnings, 'resourceChecks': checks}
+        state['lastStop'] = {'turn': event.get('turn_id'), 'errors': errors, 'warnings': warnings, 'resourceChecks': []}
         turn = event.get('turn_id')
         if errors and turn and not event.get('stop_hook_active') and turn not in state['continuedTurns']:
             state['continuedTurns'] = (state['continuedTurns'] + [turn])[-32:]
@@ -434,6 +407,36 @@ def dispatch(event, policy, state, policy_path):
             return {'systemMessage': '收尾检查仍有未确认事项（不再自动续跑）：\n' + '\n'.join(errors + warnings)}
         return {}
     return {}
+
+
+def check_task_resources(state, roots, policy):
+    bindings = {Path(binding['path']): binding for binding in state.get('bindings', []) if binding.get('owned')}
+    paths = list(dict.fromkeys(native(root, policy) for root in roots))
+    for path in paths:
+        if path not in bindings or not bindings[path].get('identity'):
+            raise ValueError('未登记为本任务的临时 Git 资源：' + str(path))
+
+    findings = []
+    checked_refs = set()
+    for path in paths:
+        binding = bindings[path]
+        registered = binding['identity']
+        root = Path(registered['root'])
+        common = Path(registered['common'])
+        worktree_git_dir = binding.get('worktreeGitDir')
+        if worktree_git_dir and native(worktree_git_dir, policy).exists():
+            findings.append({'kind': 'worktree_registered', 'path': str(root)})
+        elif (worktree_git_dir or registered.get('root') != str(common.parent)) and root.exists():
+            findings.append({'kind': 'worktree_path_present', 'path': str(root)})
+
+        branch = registered['branch']
+        if branch == 'HEAD' or (common, branch) in checked_refs:
+            continue
+        checked_refs.add((common, branch))
+        ref = 'refs/heads/' + branch
+        if run_git(common, 'show-ref', '--verify', '--quiet', ref, missing_ref_ok=True) is not None:
+            findings.append({'kind': 'branch_present', 'branch': branch, 'repository': str(common)})
+    return {'checked': [str(path) for path in paths], 'findings': findings}
 
 
 def main():
@@ -447,12 +450,15 @@ def main():
     bind.add_argument('--root', required=True)
     bind.add_argument('--task-record')
     bind.add_argument('--owned', action='store_true', help='Only for a temporary resource created by this task')
+    finish = sub.add_parser('check-task-resources', help='Check explicitly selected temporary resources at task handoff')
+    finish.add_argument('--session', required=True)
+    finish.add_argument('--root', required=True, action='append')
     args = parser.parse_args()
     event = None
     try:
         args.policy = native(args.policy, {})
         policy = json.loads(args.policy.read_text(encoding='utf-8-sig'))
-        event = {'session_id': args.session} if args.action == 'bind' else json.load(sys.stdin)
+        event = {'session_id': args.session} if args.action else json.load(sys.stdin)
         key = hashlib.sha256(event['session_id'].encode()).hexdigest()
         state_path = native(policy['stateDir'], policy) / (key + '.json')
         with locked(state_path.with_suffix('.lock')):
@@ -465,6 +471,12 @@ def main():
                 existing = next((b for b in state.get('bindings', []) if b['path'] == str(path)), {})
                 binding = {**existing, 'path': str(path), 'identity': identity(path, policy),
                            'owned': args.owned or existing.get('owned', False)}
+                if binding['owned']:
+                    registered = binding['identity']
+                    if not registered or Path(registered['root']) != path:
+                        raise ValueError('临时 Git 资源必须登记其工作树根目录：' + str(path))
+                    git_dir = native(run_git(path, 'rev-parse', '--absolute-git-dir'), policy)
+                    binding['worktreeGitDir'] = str(git_dir) if git_dir != Path(registered['common']) else None
                 if args.task_record:
                     record = native(args.task_record, policy)
                     if not record.is_file():
@@ -472,12 +484,19 @@ def main():
                     binding['taskRecord'] = str(record)
                 state.setdefault('bindings', [])[:] = [b for b in state.get('bindings', []) if b['path'] != str(path)] + [binding]
                 response = {'registered': binding, 'scope': '登记不扩大用户授权，也不证明目录中的改动属于本任务。'}
+            elif args.action == 'check-task-resources':
+                response = check_task_resources(state, args.root, policy)
+                print(json.dumps(response, ensure_ascii=False))
+                return 1 if response['findings'] else 0
             else:
                 response = dispatch(event, policy, state, args.policy)
             save(state_path, state)
         print(json.dumps(response, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
+        if args.action == 'check-task-resources':
+            print(json.dumps({'error': str(error)}, ensure_ascii=False))
+            return 2
         # Missing checks must be visible. Do not silently change permissions or loop on errors.
         message = '协作自动检查未完成：' + str(error)
         response = {'systemMessage': message}

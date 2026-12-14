@@ -10,9 +10,9 @@
 | UserPromptSubmit | 首次补读全部来源，后续只带入有变化的偏好文件或任务记录。技能入口或关注的专题变化时提示按需重读 |
 | PreToolUse | 对文件工具明确给出的源、目标路径核对本会话登记目录、实际仓库身份和分支；不匹配时拒绝该次文件操作 |
 | PostToolUse | 检查当前任务 outputs 下新生成或改变的文件，以及文件工具明确生成的交付文件；HTML／Markdown检查可识别的本机引用，外部资源只说明离线使用未知 |
-| Stop | 检查最后回复中的本机文件／目录链接，对本会话登记的相关项目运行已有资源检查；具体缺失交付或本任务明确标记的未交代资源可请求一次补做 |
+| Stop | 检查最后回复中的本机文件／目录链接；具体缺失的交付可请求一次补做 |
 
-Stop 同一轮最多请求补做一次；`stop_hook_active` 已为真时不再追加。检查故障和其他任务的资源只报告未确认，不假装通过，不靠待办勾选决定完成，不自动删除或运行全量测试。脚本不调用模型服务；补做本身仍占正常 Codex 用量。不能收回已显示的最终回复。
+Stop 同一轮最多请求补做一次；`stop_hook_active` 已为真时不再追加。检查故障只报告未确认，不假装通过，不靠待办勾选决定完成，不自动删除或运行全量测试。脚本不调用模型服务；补做本身仍占正常 Codex 用量。不能收回已显示的最终回复。
 
 ## 本机配置与注册
 
@@ -23,19 +23,11 @@ Stop 同一轮最多请求补做一次；`stop_hook_active` 已为真时不再�
   "contextFiles": ["/private/path/preferences.md"],
   "watchFiles": ["/private/path/project-preferences.md"],
   "stateDir": "/private/path/hook-state",
-  "wslDistribution": "configured-distribution",
-  "resourceChecks": [
-    {
-      "repository": "/path/to/repository",
-      "gitCommonDir": "/path/to/repository/.git",
-      "command": ["python3", "/installed-skill/scripts/check_git_cleanup.py", "--repo", "/path/to/repository", "--policy", "/private/path/project-resources.json"],
-      "timeoutSeconds": 10
-    }
-  ]
+  "wslDistribution": "configured-distribution"
 }
 ```
 
-资源检查命令为参数数组，不拼接成 shell 命令。只配置已采用资源清单的项目，不能让无关任务的遗留项阻断当前任务。Windows 执行 WSL 项目检查时可配置 `wsl.exe` 参数数组；脚本查询该仓库身份时按 UNC 中的发行版调用 WSL Git，不使用 Windows Git猜测 Linux 元数据。
+Windows 上连接 WSL 仓库时，脚本按 UNC 中的发行版调用 WSL Git。旧配置中的 `resourceChecks` 可移除，回复结束时已不再运行这些命令。
 
 ```sh
 python scripts/install_codex_hooks.py --codex-home /path/to/codex-home \
@@ -53,6 +45,15 @@ python scripts/codex_hooks.py --policy /private/path/hook-policy.json bind \
 
 登记从现场读取仓库与分支；普通提交不会使登记过期，切换分支或更换仓库后必须先核对再更新登记。仅本任务创建的临时资源才可加 `--owned`。登记不扩大用户授权，不证明目录内所有改动属于本任务，也不替代已有取舍确认。
 
+有登记的临时 Git 资源时，在本任务实际交付前核对一次，按当前任务点名工作树根目录。路径已清理时仍填写原登记路径，多项可重复传 `--root`。
+
+```sh
+python scripts/codex_hooks.py --policy /private/path/hook-policy.json check-task-resources \
+  --session SESSION_ID --root /actual/task-worktree
+```
+
+退出码 `0` 表示选中资源已清理，`1` 列出仍存在的分支或工作树，`2` 表示登记或检查有问题。有保留安排时，说明具体资源和理由。普通对话、进度回复及无临时资源的任务无需运行；针对仓库整体的盘点可按需单独执行。
+
 任务记录优先使用 `--task-record` 指定的现行文件，位置和文件名可沿用项目原约定。重登同一目录会保留已登记的记录。未登记时，只检查当前目录 `work/` 下的 `task.md`、`task-state.md`、`task-record.md` 和 `task-notes.md`，解析链接后的实际路径仍须位于当前工作目录内。只有一份时自动回读，多份时列出路径，由 Agent 核对现行依据后登记。外部文档须显式登记。已登记文件缺失时报告原位置，不选另一份替代。
 
 偏好按文件检测变化，任务记录独立检测。一处清空、移除或不可读时，提示替换此前从该处带入的资料，继续传递其他有效来源。用户在对话中给出的授权和决定仍按其最新意思执行。
@@ -67,4 +68,4 @@ Bash 的明确工作目录若发生仓库或分支变化，只追加现场提示
 
 状态按会话编号散列到独立文件，更新时加跨进程锁；不保存完整工具参数、用户消息和模型请求。任务记录按配置和当前目录读取，不扫描其他聊天。规则变化后的效果仍需真实任务观察，不静默添加语义审阅模型或费用。
 
-在技能目录运行 `python -m unittest discover -s scripts -p 'test_*hooks.py'`。除脚本反例外，接入验收应通过宿主实际事件验证：目录外写入未发生、坏链接反馈被消费、修正后能继续、结束时真实运行资源检查，以及补做有界。仅直接调用脚本不证明宿主已加载和信任。禁用可在 Codex `/hooks` 中只停用本套处理器，不清除其他钩子或原有通知。
+在技能目录运行 `python -m unittest discover -s scripts -p 'test_*hooks.py'`。除脚本反例外，接入验收应通过宿主实际事件验证：目录外写入未发生、坏链接反馈被消费、修正后能继续、普通回复和进度回复均不盘点 Git、交付时只查询已登记资源，以及补做有界。仅直接调用脚本不证明宿主已加载和信任。禁用可在 Codex `/hooks` 中只停用本套处理器，不清除其他钩子或原有通知。

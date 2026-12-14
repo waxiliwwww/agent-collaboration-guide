@@ -574,17 +574,49 @@ class HookTests(unittest.TestCase):
         response = subprocess.run([sys.executable, str(SCRIPT), '--policy', str(self.policy_path)], input=json.dumps(event), capture_output=True, text=True, encoding='utf8', check=True)
         self.assertEqual(json.loads(response.stdout), {})
 
-    def test_resource_checker_is_actually_called_and_unrelated_findings_do_not_loop(self):
-        repo = self.repository('checked repo'); actual = hooks.identity(repo, self.policy)
-        self.call('SessionStart'); self.state['bindings'].append({'path': str(repo), 'identity': actual, 'owned': False})
-        marker = self.root / 'executed.txt'
-        checker = self.root / 'checker.py'; checker.write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').write_text("called")\nprint("unrelated active task")\nraise SystemExit(1)\n')
-        self.policy['resourceChecks'] = [{'repository': str(repo), 'gitCommonDir': actual['common'], 'command': [sys.executable, str(checker)]}]
-        result = self.call('Stop', last_assistant_message='本次只读检查已结束。')
-        self.assertEqual(marker.read_text(), 'called'); self.assertNotIn('decision', result)
-        self.assertEqual(self.state['lastStop']['resourceChecks'][0]['exitCode'], 1)
+    def test_stop_never_calls_repository_checker_even_with_owned_binding(self):
+        repo = self.repository('checked repo')
+        actual = hooks.identity(repo, self.policy)
+        self.call('SessionStart')
+        self.state['bindings'].append({'path': str(repo), 'identity': actual, 'owned': True})
+        self.policy['resourceChecks'] = [{
+            'repository': str(repo), 'gitCommonDir': actual['common'], 'command': ['old-repository-check'],
+        }]
+        with mock.patch.object(hooks.subprocess, 'run') as run:
+            for turn, message in [('normal', '普通回复。'), ('progress', '目前做到这一步。')]:
+                self.assertEqual(self.call('Stop', turn_id=turn, last_assistant_message=message), {})
+            run.assert_not_called()
 
+    def test_task_handoff_checks_only_selected_registered_git_resources(self):
+        repo = self.repository('checked repo')
+        task = self.root / 'owned tree'
+        other = self.root / 'other tree'
+        self.git(repo, 'worktree', 'add', '-b', 'task', str(task))
+        self.git(repo, 'worktree', 'add', '-b', 'other', str(other))
+        command = [sys.executable, str(SCRIPT), '--policy', str(self.policy_path)]
 
+        def invoke(action, root, *options):
+            result = subprocess.run(command + [action, '--session', 'session-one', '--root', str(root), *options],
+                                    capture_output=True, text=True, encoding='utf8')
+            return result.returncode, json.loads(result.stdout)
+
+        self.assertEqual(invoke('bind', task, '--owned')[0], 0)
+        self.assertEqual(invoke('bind', other, '--owned')[0], 0)
+        status, report = invoke('check-task-resources', task)
+        self.assertEqual(status, 1)
+        self.assertEqual(report['checked'], [str(task)])
+        self.assertEqual([item['kind'] for item in report['findings']], ['worktree_registered', 'branch_present'])
+        self.assertEqual(report['findings'][1]['branch'], 'task')
+        self.assertEqual(invoke('check-task-resources', repo)[0], 2)
+
+        self.git(repo, 'worktree', 'remove', str(task))
+        self.assertEqual([item['kind'] for item in invoke('check-task-resources', task)[1]['findings']],
+                         ['branch_present'])
+        self.git(repo, 'branch', '-d', 'task')
+        self.git(repo, 'branch', 'task/elsewhere')
+        self.assertEqual(invoke('check-task-resources', task), (0, {'checked': [str(task)], 'findings': []}))
+        self.assertTrue(other.is_dir())
+        self.assertEqual(self.git(repo, 'rev-parse', 'other'), self.git(repo, 'rev-parse', 'HEAD'))
 
 
 class CrossPlatformPathTests(unittest.TestCase):
