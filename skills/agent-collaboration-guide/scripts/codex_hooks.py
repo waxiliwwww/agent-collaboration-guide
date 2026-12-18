@@ -57,15 +57,32 @@ def native(value, policy):
 
 
 def normalize_state_paths(state, policy):
-    # State may have been saved by the other Python host. Compare and persist
-    # the same physical paths, without silently creating duplicate bindings.
+    # Bind already resolved these paths. Do not probe saved shares or follow
+    # a replacement symlink into a different directory on every event.
+    def saved(value):
+        if Path(value).is_absolute() and not (os.name != 'nt' and value.startswith('//')):
+            return value
+        return str(native(value, policy))
+
+    active, deferred = [], []
     for binding in state.get('bindings', []):
-        binding['path'] = str(native(binding['path'], policy))
-        if binding.get('taskRecord'):
-            binding['taskRecord'] = str(native(binding['taskRecord'], policy))
-        if binding.get('identity'):
-            for key in ('root', 'common'):
-                binding['identity'][key] = str(native(binding['identity'][key], policy))
+        try:
+            item = dict(binding, path=saved(binding['path']))
+            if binding.get('taskRecord'):
+                item['taskRecord'] = saved(binding['taskRecord'])
+            if binding.get('identity'):
+                identity = binding['identity']
+                item['identity'] = dict(identity, root=saved(identity['root']),
+                                        common=saved(identity['common']))
+        except (OSError, ValueError, RuntimeError):
+            # Foreign paths may not map on this host. Never use a partial
+            # conversion for permission checks or discard the original.
+            deferred.append(binding)
+        else:
+            active.append(item)
+    if 'bindings' in state:
+        state['bindings'] = active
+    return deferred
 
 
 def within(path, root):
@@ -230,9 +247,11 @@ def read_context_source(path):
 def task_context(cwd, bindings, policy):
     """Use registered records, or one conventional record in the current work folder."""
     registered = [binding for binding in bindings if binding.get('taskRecord')]
-    current = [binding for binding in registered if within(cwd, native(binding['path'], policy))]
+    current = [binding for binding in registered if within(cwd, Path(binding['path']))]
     if current:
         registered = [max(current, key=lambda binding: len(binding['path']))]
+    for binding in registered:
+        native(binding['path'], policy)
     paths = list(dict.fromkeys(native(binding['taskRecord'], policy) for binding in registered))
     notes = []
     if len(paths) > 1:
@@ -463,7 +482,7 @@ def main():
         state_path = native(policy['stateDir'], policy) / (key + '.json')
         with locked(state_path.with_suffix('.lock')):
             state = json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {}
-            normalize_state_paths(state, policy)
+            deferred = normalize_state_paths(state, policy)
             if args.action == 'bind':
                 path = native(args.root, policy)
                 if not path.is_dir():
@@ -490,6 +509,8 @@ def main():
                 return 1 if response['findings'] else 0
             else:
                 response = dispatch(event, policy, state, args.policy)
+            if deferred:
+                state['bindings'].extend(deferred)
             save(state_path, state)
         print(json.dumps(response, ensure_ascii=False))
         return 0

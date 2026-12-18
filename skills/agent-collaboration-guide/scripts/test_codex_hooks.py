@@ -465,6 +465,34 @@ class HookTests(unittest.TestCase):
             self.assertNotIn('PRIVATE_TOPIC_BODY', text)
             self.assertEqual(self.call('UserPromptSubmit'), {})
 
+    def test_offline_binding_is_not_probed_for_current_task(self):
+        self.call('SessionStart')
+        task = self.cwd / 'current.md'
+        task.write_text('CURRENT_ONLY', encoding='utf8')
+        self.state['bindings'][0]['taskRecord'] = str(task)
+        old = self.root / 'offline'
+        stale = {'path': str(old), 'taskRecord': str(old / 'old.md'),
+                 'identity': {'root': str(old), 'common': str(old / '.git')}}
+        self.state['bindings'].append(stale)
+        resolve = Path.resolve
+        def guarded(path, *args, **kwargs):
+            if old == path or old in path.parents:
+                self.fail('probed offline directory')
+            return resolve(path, *args, **kwargs)
+        with mock.patch.object(Path, 'resolve', guarded):
+            self.assertEqual(hooks.normalize_state_paths(self.state, self.policy), [])
+            self.assertIn('CURRENT_ONLY', str(self.call('UserPromptSubmit')))
+            self.assertEqual(self.call('PostToolUse'), {})
+            self.assertIn(stale, self.state['bindings'])
+
+    def test_unmappable_binding_is_deferred_intact(self):
+        self.call('SessionStart')
+        old = {'path': 'foreign', 'identity': None}
+        self.state['bindings'].append(old)
+        with mock.patch.object(hooks, 'native', side_effect=OSError(1326, 'offline')):
+            self.assertEqual(hooks.normalize_state_paths(self.state, self.policy), [old])
+        self.assertEqual([b['path'] for b in self.state['bindings']], [str(self.cwd)])
+
     def test_record_uses_most_specific_current_binding_or_reports_ambiguity(self):
         self.call('SessionStart')
         current = self.cwd / 'consensus.md'
