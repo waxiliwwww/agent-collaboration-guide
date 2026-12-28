@@ -413,11 +413,12 @@ class HookTests(unittest.TestCase):
     def test_long_record_keeps_original_goal_and_latest_decision_and_detects_middle_edits(self):
         (self.cwd / 'work').mkdir()
         task = self.cwd / 'work/task.md'
-        task.write_text('ORIGINAL_GOAL' + 'x' * 16000 + 'LATEST_DECISION', encoding='utf8')
+        task.write_text('ORIGINAL_GOAL' + 'x' * 8000 + '\n验收要求保留\n' + 'x' * 8000 + 'LATEST_DECISION', encoding='utf8')
         text = self.call('SessionStart')['hookSpecificOutput']['additionalContext']
         self.assertIn('ORIGINAL_GOAL', text)
         self.assertIn('LATEST_DECISION', text)
         self.assertIn('中间内容省略', text)
+        self.assertIn('验收要求保留', text)
         self.assertEqual(self.call('UserPromptSubmit'), {})
         task.write_text('ORIGINAL_GOAL' + 'x' * 8000 + 'middle changed' + 'x' * 8000 + 'LATEST_DECISION', encoding='utf8')
         text = self.call('UserPromptSubmit')['hookSpecificOutput']['additionalContext']

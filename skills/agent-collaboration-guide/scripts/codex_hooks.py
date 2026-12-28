@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Local Codex lifecycle checks. No network, model calls, deletion, or Git writes."""
 import argparse
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 from html.parser import HTMLParser
@@ -11,8 +10,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 from urllib.parse import unquote, urlparse
+
+
+# The host and the standalone CLI use one task implementation and lock.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from collaboration_task import (add_arguments, check_evidence, contrary, focus, goal_command, goal_view, locked, observe,
+                                save, scope_of, stale_proofs, verify)
 
 
 def native(value, policy):
@@ -110,44 +114,6 @@ def identity(path, policy):
         return {'root': str(root), 'common': str(common), 'branch': branch}
     except RuntimeError:
         return None
-
-
-def save(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.' + str(os.getpid()) + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf8')
-    os.replace(temporary, path)
-
-
-@contextmanager
-def locked(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a+b') as handle:
-        if handle.tell() == 0:
-            handle.write(b'0'); handle.flush()
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError('同一会话的另一项检查仍在运行，本次检查未完成。')
-                time.sleep(.05)
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == 'nt':
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def output_files(cwd):
@@ -278,15 +244,24 @@ def task_context(cwd, bindings, policy):
             notes.append('任务记录现为空，不再提供此前记录中的资料：' + str(path))
             continue
         if len(record) > 6000:
-            record = record[:3000] + '\n\n[中间内容省略，完整要求须读取原文件]\n\n' + record[-3000:]
-            label = '开头及末尾节选'
+            middle = record[2400:-2400]
+            extracts = []
+            for match in re.finditer(r'验收|约束|决定|确认|必须|禁止|不得|不再|需求|acceptance|must\b', middle, re.I):
+                start = max(0, match.start() - 36)
+                if extracts and start < extracts[-1][1]:
+                    continue
+                extracts.append((start, start + 180))
+                extracts = extracts[-6:]
+            index = '\n'.join('…' + middle[a:b] + '…' for a, b in extracts)
+            record = record[:2400] + '\n\n[中间内容省略，完整要求须读取原文件]\n' + index + '\n\n' + record[-2400:]
+            label = '节选'
         else:
             label = '全文'
         records.append(f'任务记录参考（最新用户决定优先；{label}；原位置：{path}）：\n' + record)
     return records + notes, fingerprints
 
 
-def changed_guidance(policy, state):
+def changed_guidance(policy, state, refresh=False):
     """Watch explicit guidance files without injecting their entire contents."""
     paths = [str(Path(__file__).resolve().parent.parent / 'SKILL.md')]
     paths += policy.get('watchFiles', [])
@@ -305,10 +280,66 @@ def changed_guidance(policy, state):
     previous = state.get('guidanceHashes', {})
     changed = [path for path, digest in fingerprints.items() if previous.get(path) != digest or path not in previous]
     state['guidanceHashes'] = fingerprints
+    notes = []
     if changed:
-        return '协作指导文件新增或变化，请读取与当前任务相关的文件后继续：\n' + '\n'.join(
-            path + ('（本次不可读取：' + errors[path] + '）' if path in errors else '') for path in changed)
-    return ''
+        notes.append('协作指导文件新增或变化，请读取与当前任务相关的文件后继续：\n' + '\n'.join(
+            path + ('（本次不可读取：' + errors[path] + '）' if path in errors else '') for path in changed))
+    if refresh or paths[0] in changed:
+        try:
+            text = Path(paths[0]).read_text(encoding='utf8')
+            core = text.partition('## 核心原则\n')[2].split('<a id=', 1)[0].split('\n## ', 1)[0].strip()
+            if core:
+                notes.append('协作规约核心原则（当前用户要求优先）\n' + core)
+        except (OSError, UnicodeError):
+            pass
+    return '\n'.join(notes)
+
+
+def delivery_names(names, prompt):
+    query = prompt.casefold()
+    ordered = sorted(names, key=lambda name: -len(name) if name.casefold() in query else 0)
+    shown = []
+    for name in ordered:
+        if len('、'.join(shown + [name])) > 480:
+            break
+        shown.append(name)
+    return '、'.join(shown) + (f'等共 {len(names)} 个文件，完整列表见上轮回复' if len(shown) < len(names) else '')
+
+
+def wants_delivery(prompt, previous=False):
+    """Keep only the type of request, never the user's text."""
+    text = re.sub(r'^\s*>[^\n]*|~~~.*?~~~', '', prompt, flags=re.M | re.S).strip()
+    if re.search(r'只(?:要|需|给|做|看|说)?(?:建议|分析|方案|评估|解释|告诉我)|'
+                 r'(?:先不|暂不|不要|别)(?:做|改|动|实施|执行|继续)|^(?:暂停|停止|取消|算了)|'
+                 r'\b(?:stop|cancel|advice only|do not proceed)\b', text, re.I):
+        return False
+    if re.search(r'(?:你觉得呢|你怎么看|可以吗|合理吗|吗[？?]?)$', text) and not re.search(r'继续|改完|做完|交付', text):
+        return False
+    if re.search(r'^(?:汇报|进度如何|现在怎么样)', text):
+        return previous
+    if re.fullmatch(r'(?:同意|可以|好的|按你说的来)[。！! ]*', text):
+        return previous
+    return bool(re.search(r'继续|推进|做完|落实|实施|^实现吧|交付|修复|改完|改好|做出来|查清|完成后|'
+                          r'按.{0,12}(?:改|做|执行)|帮我.{0,15}(?:写|整理|制作|生成|研究)|'
+                          r'\b(?:implement|deliver|finish|continue|fix)\b', text, re.I))
+
+
+def handoff_gap(message):
+    # A suggestion alone, a question or a risk is not authorization.
+    text = re.sub(r'^\s*>[^\n]*', '', message or '', flags=re.M)
+    if re.search(r'需(?:要)?你(?:先)?(?:决定|选择|确认|提供|授权)|等待(?:用户|你|审批)|'
+                 r'超出(?:权限|预算|授权)|无权|权限不足|缺少凭据|无法访问|'
+                 r'need your (?:approval|decision|permission)', text, re.I):
+        return False
+    if re.search(r'已(?:全部|按要求)?(?:完成|交付|解决|修复)', text) and re.search(r'可选|额外需求|超出本次', text):
+        return False
+    return bool(re.search(
+        r'(?:建议|可以|应当|应该|下一步|接下来|还需).{0,32}(?:继续|进一步|重新打开|由我|接着).{0,24}'
+        r'(?:处理|核查|排查|修复|优化|研究|分析|验证|完善|整理|制作|修改|补齐|做)|'
+        r'仍需.{0,42}(?:还有|仍有).{0,10}(?:空间|可改进)|建议继续推进|下一步(?:我)?可以|'
+        r'(?:尚未|还没|还未|没有继续)(?:实际|开始|进一步)?(?:修改|实施|完成|修复|交付|验证|落实)|'
+        r'(?:如果你愿意|需要我|要我).{0,16}(?:继续|接着)|'
+        r'(?:I can continue|shall I proceed|I have not yet implemented)', text, re.I))
 
 
 def dispatch(event, policy, state, policy_path):
@@ -319,13 +350,29 @@ def dispatch(event, policy, state, policy_path):
         if not any(Path(binding['path']) == cwd for binding in bindings):
             bindings.append({'path': str(cwd), 'identity': identity(cwd, policy), 'owned': False})
     state.setdefault('session', session)
-    if 'artifactStats' not in state:
+    if 'artifactStats' not in state and not policy.get('writeGuardOnly'):
         state['artifactStats'] = output_files(cwd)
     state.setdefault('continuedTurns', [])
     state['lastEvent'] = name
     state.setdefault('counts', {})[name] = state.get('counts', {}).get(name, 0) + 1
     state['checkedAt'] = datetime.now(timezone.utc).isoformat()
+    if name == 'UserPromptSubmit':
+        state.pop('justClosed', None)
+        current = state.get('goal', {})
+        current.pop('reviewing', None)
+        for row in current.get('findings', {}).values():
+            row.pop('fresh', None)
+        prompt = event.get('prompt') or ''
+        prior = state.pop('lastDeliverables', [])
+        state['delivery'] = wants_delivery(prompt, state.get('delivery', False))
+        # A user can pause or ask a side question without losing the task.
+        state['pauseTurn'] = bool(re.search(
+            r'^(?:先|请|那就)?(?:暂停|停下|停止|取消|别动|别继续|不用继续|先不做|stop\b|cancel\b)|'
+            r'(?:不要|别|不用|停止)(?:再)?(?:操作电脑|执行|继续|改动|做了)|只(?:问|解释|要建议|讨论)', prompt.strip(), re.I))
+        if current and state['delivery'] and not state['pauseTurn']:
+            current.pop('reminded', None)
     if name in ('SessionStart', 'UserPromptSubmit'):
+        state.pop('decisionCue', None)
         previous = state.get('contextSources')
         refresh = name == 'SessionStart' or not isinstance(previous, dict) or not all(
             key in previous for key in ('preferences', 'task'))
@@ -360,7 +407,7 @@ def dispatch(event, policy, state, policy_path):
         task = hashlib.sha256(json.dumps([records, record_hashes], ensure_ascii=False,
                                         sort_keys=True).encode()).hexdigest()
         task_changed = refresh or previous.get('task') != task
-        guidance = changed_guidance(policy, state)
+        guidance = changed_guidance(policy, state, refresh)
         state['contextSources'] = {'preferences': preferences, 'task': task}
         state.pop('contextHash', None)
         if refresh:
@@ -372,7 +419,43 @@ def dispatch(event, policy, state, policy_path):
             texts.append('来源清空、移除或不可读取不等于取消任务或撤销用户明确授权；以最新用户决定和其他现行依据为准。')
         if guidance:
             texts.append(guidance)
+        if state.get('goal'):
+            if state['goal'].get('checks') and not state['goal'].get('hold') and not state.get('pauseTurn'):
+                verify(state['goal'])
+            texts.append(goal_view(state, brief=not refresh, topic=event.get('prompt') if name == 'UserPromptSubmit' else None))
+        if not state.get('goal') and state.get('lastGoal') and (name == 'SessionStart' or
+                re.search(r'继续|接着|接续|上轮|上个|上次|上一个|再设|goal|continue|resume', prompt, re.I)):
+            last = state['lastGoal']
+            if last.get('outcome'):
+                texts.append('最近已结目标（仅供辨认）' + last['outcome'] +
+                             '。同一任务换 Goal 先 --history，再 --next 本轮目标。无关任务不继承。')
+        if name == 'SessionStart':
+            state.pop('lessonDigest', None)
+            state.pop('lessonIds', None)
+            state.pop('reviewTicket', None)
+        else:
+            import sqlite3
+            try:
+                from lessons import hint
+                reminder = hint(event.get('prompt') or '', state)
+                if reminder:
+                    texts.append(reminder)
+            except (ImportError, OSError, sqlite3.Error, ValueError):
+                state.pop('lessonDigest', None)
+                texts.append('本机协作经验不可用，本轮未能核对经验。')
+        if name == 'UserPromptSubmit' and not state.get('pauseTurn') and re.search(
+                r'按.{0,12}(?:版|方案|小样|设计|建议)|实现吧|实施吧|照着做|\b(?:implement it|go ahead)\b', prompt, re.I):
+            locator = '上轮文件名仅供定位 ' + delivery_names(prior, prompt) + '。' if prior else ''
+            texts.append(locator + '核对上轮具体提议和原委托。用户这次同意了哪一处取舍，适用于谁？'
+                         '别把其余假设一并当成授权。影响验收的约定关联到原条件 --agree N 来源 可观察结果。')
+            if not current and state.get('lastGoal', {}).get('agreements'):
+                texts.append('前一任务已有交付约定。先用 --history 核对，同一任务用 --resume 接续，勿覆盖旧约定。')
         if refresh:
+            texts.append('跨轮执行任务沿用已有目标。沿用下方脚本及 --policy，子命令 goal --session ' + session +
+                         ' --start "用户最终目的" --scenario "项目实际入口和用法" --need "能区分成败的结果"。'
+                         '同任务新 Goal 用 --next 本轮目标，--rethink 重估依据与行动。用 --effect N met|partial|flat 实际效果 对照最初用途。阶段用 --stage 和 --stage-done，关键缺口用 --gap N 具体后果。'
+                         '确认的交付约定用 --agree N 来源 可观察结果，验收用 --compare N 实际结果 并附依据。可读结果 --expect N JSON文件 字段 预期值，'
+                         '其他 --proof N 结果 并附 --artifact N 文件 或 --basis N 实际操作及来源。单独 --check 后复核。')
             texts.append('写到当前目录之外前，先核对实际任务位置并登记。登记只记录已获授权的目录，不代表新授权：\n' + bind_message(session, policy_path))
         return context(name, '\n\n'.join(texts)) if texts else {}
     if name == 'PreToolUse':
@@ -410,20 +493,101 @@ def dispatch(event, policy, state, policy_path):
         errors, warnings = [], []
         for path in dict.fromkeys(paths):
             bad, notes = check_artifact(path, policy); errors += bad; warnings += notes
+        notes = []
+        probe = state.pop('decisionCue', '')
+        if probe:
+            notes.append('定方案前，用已有事实反查初选。' + probe + '只在会改变选择时调整，遵守当前授权。')
         if errors or warnings:
-            return context(name, '文件已生成，但检查发现：\n' + '\n'.join(errors + warnings) + '\n先修正或如实说明限制，不能只凭生成成功宣布可用。')
-        return {}
+            notes.append('文件已生成，但检查发现：\n' + '\n'.join(errors + warnings) + '\n先修正或如实说明限制，不能只凭生成成功宣布可用。')
+        goal = state.get('goal')
+        if goal and goal.get('reviewing') and goal.get('artifacts') and paths:
+            changed = stale_proofs(goal, {str(p) for p in paths})
+            if changed:
+                notes.append('交付物已变，原复核作废。只重验受影响的条件：' + '、'.join(changed))
+        if goal and goal.pop('kickoff', False) and not goal.get('hold') and not goal['proof']:
+            notes.append(goal_view(state))
+        return context(name, '\n'.join(notes)) if notes else {}
     if name == 'Stop':
         errors, warnings = [], []
-        for path in local_links(event.get('last_assistant_message'), policy):
+        links = local_links(event.get('last_assistant_message'), policy)
+        state['lastDeliverables'] = list(dict.fromkeys(p.name for p in links if re.fullmatch(r'[\w .()-]{1,255}', p.name)))
+        for path in links:
             bad, notes = check_artifact(path, policy); errors += bad; warnings += notes
-        state['lastStop'] = {'turn': event.get('turn_id'), 'errors': errors, 'warnings': warnings, 'resourceChecks': []}
-        turn = event.get('turn_id')
+        g = state.get('goal')
+        # The final answer may be the first place a contrary result is reported.
+        # Only reconsider a closure from this same turn, never a past task.
+        recent = state.pop('justClosed', False)
+        target = g or (state.get('lastGoal') if recent else None)
+        mentioned = observe(target, event.get('last_assistant_message') or '') if target else []
+        conflict = mentioned and contrary(target, mentioned)
+        if conflict and not g:
+            g = state['goal'] = state.pop('lastGoal')
+            g.pop('observed', None)
+            g.pop('review', None)
+        if g and not g.get('hold') and not state.get('pauseTurn'):
+            message = event.get('last_assistant_message') or ''
+            for key in focus(g):
+                item = g['findings'][key]
+                fact = item['text']
+                scope = scope_of(fact)
+                if (scope and scope.casefold() not in message.casefold() and state.get('delivery')
+                        and not item.get('notified') and not event.get('stop_hook_active')):
+                    item['notified'] = True
+                    errors.append(f'阶段结论漏了原场景 {key}（观察资料）「{fact}」。'
+                                  '对照原用途，先说清实际影响。达到用途的替代路径也可采信，不强制恢复原路径。')
+                    break
+        pending_review = False
+        if g and not g.get('hold') and not state.get('pauseTurn'):
+            result = check_evidence(state)
+            remaining = list(map(str, result['missing']))
+            # Bookkeeping alone must not replace a deliverable with another turn.
+            incomplete = (remaining or result['conflicts'] or result.get('references') or
+                          result.get('failures') or g.get('stage') or
+                          (g.get('effect') or [None, None])[1] in ('partial', 'flat'))
+            if not incomplete:
+                pending_review = True
+            elif not g.get('reminded') or conflict:
+                g['reminded'] = True
+                same = remaining and remaining == g.get('lastRemaining')
+                g['lastRemaining'] = remaining
+                if remaining:
+                    numbers = '、'.join(remaining[:3]) + ('等' if len(remaining) > 3 else '')
+                    action = '缺口未变，先查阻碍再换路径。' if same else '请核对并补证。'
+                    errors.append(f'验收条件 {numbers} 尚缺依据。{action}用 --check 查看详情。')
+                elif result['conflicts']:
+                    errors.append('回复与验收依据有冲突，请用 --check 核对后更正。')
+                else:
+                    errors.append('实际结果仍待核实，请用 --check 查看未完成项。')
+        elif not g and not state.get('pauseTurn') and state.get('delivery') and handoff_gap(event.get('last_assistant_message')):
+            errors.append('可能将未完成的工作交回了用户。对照原目标和实际成果，若仍缺已授权且能做的部分，'
+                          '现在补完，不再只提建议。若仅是可选扩展、已完成或确需用户决定，'
+                          '直接收口或指出具体阻碍。不得扩大范围、越权或重复有副作用的操作。')
+        turn = event.get('turn_id') or 'prompt-' + str(state['counts'].get('UserPromptSubmit', 0))
+        ticket = state.pop('reviewTicket', None)
+        receipt = None
+        review_missing = False
+        if ticket:
+            import sqlite3
+            try:
+                from lessons import DB, execute, finish_review, review_request
+                if execute(DB, 'pending', ticket=ticket):
+                    receipt = finish_review(ticket, event.get('last_assistant_message'))
+                    if receipt is None:
+                        review_missing = True
+                        if errors and not event.get('stop_hook_active') and turn not in state['continuedTurns']:
+                            state['reviewTicket'] = ticket
+                            errors.append(review_request(ticket))
+            except (OSError, ValueError, ImportError, sqlite3.Error):
+                warnings.append('本轮经验复盘未确认，不影响任务交付。')
+        state['lastStop'] = {'turn': event.get('turn_id'), 'errors': errors, 'warnings': warnings,
+                             'pendingReview': pending_review, 'lessonReviewMissing': review_missing, 'resourceChecks': []}
         if errors and turn and not event.get('stop_hook_active') and turn not in state['continuedTurns']:
             state['continuedTurns'] = (state['continuedTurns'] + [turn])[-32:]
-            return {'decision': 'block', 'reason': '自动检查发现以下具体遗漏，请在现有授权内补做或如实说明阻碍；不要追加费用或扩大范围。\n' + '\n'.join(errors)}
+            return {'decision': 'block', 'reason': '请在原授权内复核，不追加费用。确有阻碍时说明原因。补做后重新完整交付，保留仍有效的正文和附件链接，勿只回结案摘要。\n' + '\n'.join(errors)}
         if errors or warnings:
             return {'systemMessage': '收尾检查仍有未确认事项（不再自动续跑）：\n' + '\n'.join(errors + warnings)}
+        if receipt and 'id' in receipt and 'review' not in receipt:
+            return {'systemMessage': '已保存本机协作经验 ' + str(receipt['id'])}
         return {}
     return {}
 
@@ -472,17 +636,32 @@ def main():
     finish = sub.add_parser('check-task-resources', help='Check explicitly selected temporary resources at task handoff')
     finish.add_argument('--session', required=True)
     finish.add_argument('--root', required=True, action='append')
+    goal = sub.add_parser('goal', help='Keep the original outcome and check evidence before closing')
+    goal.add_argument('--session', required=True)
+    add_arguments(goal)
     args = parser.parse_args()
     event = None
     try:
         args.policy = native(args.policy, {})
         policy = json.loads(args.policy.read_text(encoding='utf-8-sig'))
         event = {'session_id': args.session} if args.action else json.load(sys.stdin)
+        # A running host may still invoke hooks removed from its configuration.
+        if not args.action and policy.get('writeGuardOnly') and event['hook_event_name'] != 'PreToolUse':
+            print('{}')
+            return 0
         key = hashlib.sha256(event['session_id'].encode()).hexdigest()
         state_path = native(policy['stateDir'], policy) / (key + '.json')
         with locked(state_path.with_suffix('.lock')):
             state = json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {}
             deferred = normalize_state_paths(state, policy)
+            if args.action == 'goal':
+                response, code = goal_command(state, args)
+                if deferred:
+                    state['bindings'].extend(deferred)
+                if not args.audit:
+                    save(state_path, state)
+                print(json.dumps(response, ensure_ascii=False))
+                return code
             if args.action == 'bind':
                 path = native(args.root, policy)
                 if not path.is_dir():
@@ -515,7 +694,7 @@ def main():
         print(json.dumps(response, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
-        if args.action == 'check-task-resources':
+        if args.action in ('check-task-resources', 'goal'):
             print(json.dumps({'error': str(error)}, ensure_ascii=False))
             return 2
         # Missing checks must be visible. Do not silently change permissions or loop on errors.

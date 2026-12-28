@@ -1,4 +1,4 @@
 interface:
   display_name: "协作规约"
-  short_description: "帮助 Agent 记住已有决定，主动查漏并完成任务，说明检查结果"
-  default_prompt: "请使用 $agent-collaboration-guide，先理解这次目标，沿用已有决定，自己查漏并完成工作；重要取舍先说明影响和选项。"
+  short_description: "理解本次需求，简洁推进，按实际使用结果验收"
+  default_prompt: "请使用 $agent-collaboration-guide，按已确认的需求完成本次任务并核对实际结果。"

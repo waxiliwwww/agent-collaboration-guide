@@ -2,6 +2,12 @@
 
 本项目把一次任务的协作组织为"先对齐使用预期—沿约定执行与接续—用实际成果验收"。它来自反复发生的方向误解、范围漂移、上下文遗忘和验收不足，也吸收了已有公开方法。
 
+## 以什么判断协作有效
+
+用户给出初步想法，Agent 核对现状、推演常见用法、指出值得改变的选择并完成已授权工作。用户保留方向与重要取舍。以用户还需不需要反复解释、催促、发现遗漏和重做判断来衡量。用户主动调整需求和必要授权分别看待。
+
+采用 [GOV.UK 的用户需求调研方法](https://www.gov.uk/service-manual/user-research/start-by-learning-user-needs)核对现有用法和障碍，参照 [Agent 评估方法](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)同时检查过程记录与实际结果。按 [Agent Skills 分层加载](https://agentskills.io/specification)保留简短入口与按需专题。[Codex 工具事件](https://developers.openai.com/codex/hooks/)可在目标登记后及时返回核对提示。其他宿主直接按入口执行，真实效果按宿主分别验证。
+
 ## 为什么这样组合
 
 **需求允许是软的，下一步行动应当有依据。** 用户不必先写出规格书。智能体先核查事实、提出使用场景和可选路线，再询问会改变方向的事项。讨论结果可从一段话逐步长成方案，而不是先让用户填表。
