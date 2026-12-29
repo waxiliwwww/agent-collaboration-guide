@@ -1,4 +1,4 @@
 interface:
   display_name: "协作规约"
   short_description: "理解本次需求，简洁推进，按实际使用结果验收"
-  default_prompt: "请使用 $agent-collaboration-guide，主动对齐需求，查证关键假设，按实际结果交付。"
+  default_prompt: "请使用 $agent-collaboration-guide，先和我对齐现状、用途和预期成品，再按实际使用效果交付。"
