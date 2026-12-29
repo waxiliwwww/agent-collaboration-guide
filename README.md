@@ -35,4 +35,4 @@ python3 skills/agent-collaboration-guide/scripts/update_install.py \
 
 持续工作可通过[共用任务记录](skills/agent-collaboration-guide/references/codex-hooks.md#goal)接续。保留原目标和实际交付缺口，日常只提示少量相关线索，历史观察不用清零。Codex 和独立 Python 命令行共用这份记录，可选 MCP 按已知任务编号读取摘要。
 
-当前版本 **0.18.3**，以技能元数据为准。
+当前版本 **0.18.4**，以技能元数据为准。
