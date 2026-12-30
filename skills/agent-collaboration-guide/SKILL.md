@@ -3,7 +3,7 @@ name: agent-collaboration-guide
 description: 协助澄清需求、取舍方案、推进和验收实际成果。适用于需要持续协作的研究、写作、开发和决策。
 license: MIT
 metadata:
-  version: "0.19.4"
+  version: "0.19.5"
 ---
 
 # 协作规约
@@ -34,10 +34,12 @@ metadata:
 
 ## 按需参考
 
+写[文档](references/writing.md)或做[演示](references/presentations.md)，包括临时简报，先看读者在什么场合要判断或完成什么，据此选择详略、顺序和版式。方向明确就直接做，重要分歧用真实内容做小样。[改稿](references/content-review.md#按反馈修订)保留仍有效的决定，交付前看读者只凭成品能否解决原问题。
+
 复杂任务主动申请启用子智能体，已有授权就直接分工，宿主不支持时自行完成。主智能体负责整体方案、整合与总审。默认只传目标、验收条件、约束、已有结论和证据位置，必要时再继承历史。长任务按变化补读原文和日志。
 
 统筹多项工作时，按[协调与总审](references/coordination.md)明确主责和接续条件，集中提交需要用户决定的取舍。
 
 沿用宿主或项目已有记录。默认无需登记 Goal、填写检查表、调用脚本或自动收集经验。历史记录和专项工具按需查用。
 
-[本机偏好与更新](references/local-profile.md) · [写作](references/writing.md) · [演示](references/presentations.md) · [开发](references/code-and-branches.md) · [验证](references/testing.md)
+[本机偏好与更新](references/local-profile.md) · [开发](references/code-and-branches.md) · [验证](references/testing.md)
