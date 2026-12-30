@@ -31,8 +31,8 @@ python3 skills/agent-collaboration-guide/scripts/update_install.py \
 
 [使用示例](docs/examples.md) · [已有验证与适用范围](docs/evidence.md) · [维护记录](CHANGELOG.md) · [设计与来源](docs/design-and-sources.md) · [技能与资料收藏](docs/resource-collection.md) · [MIT 许可](LICENSE)
 
-统筹多项工作时，沿用原负责人和现有记录，在一个入口汇总需要用户决定的事项。自动跟进需另行授权并由宿主提供调度能力。
+统筹多项工作时，沿用原负责人和现有记录，集中讨论需要用户决定的事项。总审按原约定检查整合后的实际成果。简化场景有助于排查问题，无法证明原任务已经完成。自动跟进需另行授权并由宿主提供调度能力。
 
 持续工作可通过[共用任务记录](skills/agent-collaboration-guide/references/codex-hooks.md#goal)接续。保留原目标和实际交付缺口，日常只提示少量相关线索，历史观察不用清零。Codex 和独立 Python 命令行共用这份记录，可选 MCP 按已知任务编号读取摘要。
 
-当前版本 **0.19.3**，以技能元数据为准。
+当前版本 **0.19.4**，以技能元数据为准。
